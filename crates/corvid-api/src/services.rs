@@ -13,7 +13,7 @@ use async_graphql::{Context, Enum, InputObject, Interface, Object, Result, Simpl
 use corvid_service::{model, Service};
 use corvid_store::Stored;
 
-use crate::requests::{Count, PageInfo, Request};
+use crate::requests::{Count, PageInfo, Request, Response};
 use crate::scalars::{Blob, DateTime, Timestamp};
 use crate::state::{project, service, svc};
 
@@ -691,6 +691,14 @@ pub struct InterceptRequestMessage {
     pub request: Request,
 }
 
+/// A held response, with the request it answers.
+#[derive(SimpleObject)]
+pub struct InterceptResponseMessage {
+    pub id: ID,
+    pub request: Request,
+    pub response: Response,
+}
+
 /// A held WebSocket message. It is recorded only once forwarded, so `message`
 /// carries the held payload with the intercept entry's id.
 #[derive(SimpleObject)]
@@ -704,6 +712,7 @@ pub struct InterceptStreamWsMessage {
 #[allow(clippy::large_enum_variant)] // short-lived GraphQL output values
 pub enum InterceptMessage {
     InterceptRequestMessage(InterceptRequestMessage),
+    InterceptResponseMessage(InterceptResponseMessage),
     InterceptStreamWsMessage(InterceptStreamWsMessage),
 }
 

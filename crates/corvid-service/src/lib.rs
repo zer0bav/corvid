@@ -4,6 +4,7 @@
 //!
 //! Every mutation emits a [`ServiceEvent`] so that every front end stays in sync.
 
+pub mod agent;
 pub mod ai;
 pub mod automate;
 pub mod decoder;
@@ -13,6 +14,7 @@ pub mod files;
 pub mod hooks;
 pub mod intel;
 pub mod intercept;
+pub mod mcp_client;
 pub mod model;
 pub mod oob;
 pub mod paramdiscovery;
@@ -21,6 +23,7 @@ pub mod replay;
 pub mod scanner;
 pub mod sequencer;
 pub mod streamql;
+pub mod tools;
 pub mod scope;
 pub mod sitemap;
 pub mod tamper;

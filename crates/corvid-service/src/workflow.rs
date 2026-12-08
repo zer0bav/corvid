@@ -20,6 +20,9 @@
 //! expect (?i)sql syntax    # stop unless the response matches
 //! finding SQL error leak   # report a finding on the request just sent
 //! ```
+//!
+//! Passive workflows run on every captured response while enabled. They may use
+//! `expect`, `expect-not` and `finding` (matching the response), but never `send`.
 
 use corvid_store::{NewFinding, Stored};
 use serde::Serialize;
@@ -128,14 +131,36 @@ pub fn steps_to_text(steps: &[WorkflowOp]) -> String {
         .join("\n")
 }
 
-/// Check that a chain fits its kind: convert and passive workflows cannot send or report.
+/// Check that a chain fits its kind: convert workflows only transform, passive
+/// workflows may match and report but not send.
 pub fn validate(kind: WorkflowKind, steps: &[WorkflowOp]) -> std::result::Result<(), String> {
-    if kind != WorkflowKind::Active {
-        if let Some(i) = steps.iter().position(WorkflowOp::is_active_only) {
-            return Err(format!("step {}: only valid in an active workflow", i + 1));
+    match kind {
+        WorkflowKind::Active => Ok(()),
+        WorkflowKind::Passive => match steps.iter().position(|op| matches!(op, WorkflowOp::Send)) {
+            Some(i) => Err(format!("step {}: a passive workflow cannot send", i + 1)),
+            None => Ok(()),
+        },
+        _ => match steps.iter().position(WorkflowOp::is_active_only) {
+            Some(i) => Err(format!("step {}: only valid in an active workflow", i + 1)),
+            None => Ok(()),
+        },
+    }
+}
+
+/// Run a passive chain over one captured exchange. Returns the finding titles it raised.
+pub fn run_passive(steps: &[WorkflowOp], request: &[u8], response: &[u8]) -> std::result::Result<Vec<String>, String> {
+    let mut run = ActiveRun::new(request.to_vec(), None);
+    run.response = Some(response.to_vec());
+    let mut titles = Vec::new();
+    for (i, op) in steps.iter().enumerate() {
+        match run.step(i, op)? {
+            Action::Next => {}
+            Action::Stop => break,
+            Action::Finding { title, .. } => titles.push(title),
+            Action::Send(_) => return Err(format!("step {}: a passive workflow cannot send", i + 1)),
         }
     }
-    Ok(())
+    Ok(titles)
 }
 
 /// What the driver must do after a step.
@@ -390,6 +415,43 @@ impl Service {
     }
 
     /// Recent active-workflow runs, optionally for one workflow.
+    /// Run every enabled passive workflow on a captured exchange and store its findings.
+    pub(crate) async fn run_passive_workflows(&self, request_id: i64) -> Result<()> {
+        let p = self.project().await?;
+        let flows: Vec<Stored<Workflow>> = p.docs::<Workflow>().await?.into_iter().filter(|w| w.data.enabled && w.data.kind == WorkflowKind::Passive).collect();
+        if flows.is_empty() {
+            return Ok(());
+        }
+        let Some(row) = p.request(request_id).await? else { return Ok(()) };
+        let Some(resp_row) = &row.response else { return Ok(()) };
+        let req = p.raw(row.raw_id).await?;
+        let resp = p.raw(resp_row.raw_id).await?;
+        let mut created = false;
+        for wf in flows {
+            let titles = match run_passive(&wf.data.steps, &req, &resp) {
+                Ok(t) => t,
+                Err(e) => {
+                    tracing::debug!(workflow = wf.id, error = %e, "passive workflow failed");
+                    continue;
+                }
+            };
+            for title in titles {
+                let f = NewFinding {
+                    request_id,
+                    description: Some(format!("Raised by the passive workflow \"{}\".", wf.data.name)),
+                    reporter: format!("Workflow: {}", wf.data.name),
+                    dedupe_key: Some(format!("wf{}:{}:{}:{}", wf.id, row.host, row.path, title)),
+                    title,
+                };
+                created |= p.insert_finding(&f).await?.is_some();
+            }
+        }
+        if created {
+            self.emit(ServiceEvent::FindingsChanged);
+        }
+        Ok(())
+    }
+
     pub fn workflow_runs(&self, workflow_id: Option<i64>) -> Vec<RunReport> {
         self.workflow_runs.list(workflow_id)
     }
@@ -400,7 +462,7 @@ mod tests {
     use crate::decoder::Codec;
     use crate::model::WorkflowOp;
     use crate::model::WorkflowKind;
-    use crate::workflow::{parse_steps, run_convert, steps_to_text, validate, Action, ActiveRun};
+    use crate::workflow::{parse_steps, run_convert, steps_to_text, run_passive, validate, Action, ActiveRun};
 
     type Driven = (ActiveRun, Vec<Vec<u8>>, Vec<(Option<i64>, String)>);
 
@@ -421,6 +483,17 @@ mod tests {
             }
         }
         (run, sent, found)
+    }
+
+    #[test]
+    fn passive_chain_matches_and_reports_without_sending() {
+        let steps = parse_steps("expect (?i)stack trace\nfinding Stack trace leak").unwrap();
+        assert!(validate(WorkflowKind::Passive, &steps).is_ok());
+        let req = b"GET / HTTP/1.1\r\nHost: t\r\n\r\n";
+        assert_eq!(run_passive(&steps, req, b"HTTP/1.1 500 X\r\n\r\nStack Trace: at foo").unwrap(), ["Stack trace leak"]);
+        assert!(run_passive(&steps, req, b"HTTP/1.1 200 OK\r\n\r\nfine").unwrap().is_empty());
+        let sending = parse_steps("send\nfinding X").unwrap();
+        assert!(validate(WorkflowKind::Passive, &sending).unwrap_err().contains("cannot send"));
     }
 
     #[test]

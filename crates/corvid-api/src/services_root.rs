@@ -135,7 +135,7 @@ impl ServicesQuery {
     async fn intercept_options(&self, ctx: &Context<'_>) -> Result<InterceptOptions> {
         Ok(InterceptOptions::build(&service(ctx).intercept_options().await.map_err(svc)?))
     }
-    /// Held messages of one kind. Held responses are not listed yet.
+    /// Held messages of one kind.
     async fn intercept_messages(
         &self,
         ctx: &Context<'_>,
@@ -896,6 +896,21 @@ async fn held_messages(ctx: &Context<'_>, kind: InterceptKind) -> Result<Vec<(i6
                 let created = corvid_httpql::sql::format_date(&p.created_at);
                 let request = Request::held(&p.target, p.raw.clone(), &created, project(ctx).await?);
                 InterceptMessage::InterceptRequestMessage(InterceptRequestMessage { id: gid(p.id as i64), request })
+            }
+            (InterceptKind::Response, corvid_service::intercept::Kind::Response) => {
+                let project = project(ctx).await?;
+                let created = corvid_httpql::sql::format_date(&p.created_at);
+                // The request is stored before it goes upstream; fall back to the held copy.
+                let stored = match p.request_id {
+                    Some(rid) => project.request(rid).await.map_err(crate::state::db)?,
+                    None => None,
+                };
+                let request = match stored {
+                    Some(row) => Request { row, project: project.clone(), held_raw: None },
+                    None => Request::held(&p.target, p.request_raw.clone().unwrap_or_default(), &created, project.clone()),
+                };
+                let response = crate::requests::Response::held(p.raw.clone(), &created, project);
+                InterceptMessage::InterceptResponseMessage(InterceptResponseMessage { id: gid(p.id as i64), request, response })
             }
             (InterceptKind::StreamWs, corvid_service::intercept::Kind::StreamWs) => {
                 let Some(ws) = &p.ws else { continue };

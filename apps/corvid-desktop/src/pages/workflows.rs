@@ -41,6 +41,7 @@ pub struct WorkflowsPage {
 
 const SAMPLE: &str = "# one step per line — decode/encode <codec>, replace/regex <a> => <b>, prefix/suffix <text>\ndecode base64\n";
 const ACTIVE_SAMPLE: &str = "# active: rewrite the request, then header <Name>: <value>, send, expect/expect-not <regex>, finding <title>\nregex id=(\\d+) => id=$1'\nsend\nexpect (?i)sql syntax\nfinding SQL error in id parameter\n";
+const PASSIVE_SAMPLE: &str = "# passive: runs on every captured response while enabled; expect/expect-not <regex> match the response, finding <title> reports it (no send)\nexpect (?i)(stack trace|traceback|exception in thread)\nfinding Stack trace in response\n";
 
 impl WorkflowsPage {
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -147,8 +148,15 @@ impl WorkflowsPage {
 
     fn set_kind(&mut self, k: WorkflowKind, cx: &mut Context<Self>) {
         // A fresh, unsaved active workflow starts from a useful example.
-        if k == WorkflowKind::Active && self.selected.is_none() && self.steps.read(cx).value().trim() == SAMPLE.trim() {
-            self.load = Some((self.name.read(cx).value().to_string(), ACTIVE_SAMPLE.to_string(), k, self.enabled));
+        let current = self.steps.read(cx).value().trim().to_string();
+        let untouched = [SAMPLE, ACTIVE_SAMPLE, PASSIVE_SAMPLE].iter().any(|x| x.trim() == current);
+        if self.selected.is_none() && untouched {
+            let sample = match k {
+                WorkflowKind::Active => ACTIVE_SAMPLE,
+                WorkflowKind::Passive => PASSIVE_SAMPLE,
+                _ => SAMPLE,
+            };
+            self.load = Some((self.name.read(cx).value().to_string(), sample.to_string(), k, self.enabled));
         }
         self.kind = k;
         cx.notify();
@@ -363,6 +371,9 @@ impl WorkflowsPage {
             .child(ui::error_banner(&self.error))
             .child(ui::section("Steps"))
             .child(ui::editor(&self.steps, false))
+            .when(self.kind == WorkflowKind::Passive, |el| {
+                el.child(div().px_3().py_2().child(ui::caption("While enabled, this runs on every captured response; findings it reports show up in Findings")))
+            })
             .when(!is_active, |el| {
                 el.child(
                     ui::section_with(

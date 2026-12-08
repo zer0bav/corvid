@@ -30,8 +30,12 @@ agents and a model that learns from your traffic to suggest endpoints, parameter
 - **Caido-compatible GraphQL API**: the 74 operations used by the Caido MCP client pass
   ([`tools/compat_check.py`](tools/compat_check.py), checked in CI).
 - **Built-in MCP server** (`POST /mcp` or `corvid mcp` over stdio) with 18 tools.
+- **AI agent** with your own LLM (OpenAI-compatible, Anthropic or local Ollama): calls Corvid's tools and
+  tools from external MCP servers, with an approval card for every call that sends traffic or changes state.
 - **Traffic Intel**: a local, deterministic model (no LLM, no network) for endpoint and parameter
   prediction, request flow, bug-class tags, anomalies and similar requests.
+- **Passive workflows** run on every captured response (`expect <regex>` + `finding <title>`), next to
+  the built-in passive scanner; active workflows rewrite, send and check requests.
 - **HTTPQL** filtering compiled to SQL, byte-exact HTTP/1 handling, SQLite storage per project.
 - **Pure Rust**, no embedded JS engine; dual MIT / Apache-2.0 licence.
 
@@ -47,14 +51,15 @@ A rough guide, not a benchmark. Corrections are welcome.
 | Headless + API | GraphQL (Caido-compatible) | REST (Pro) | GraphQL | REST | Python addons |
 | MCP for AI agents | Built in (18 tools) | Official extension | Third-party servers | Third-party | Third-party |
 | Traffic model (endpoint / param prediction) | Built in, local | — | — | — | — |
-| AI assistant | Bring your own LLM endpoint | Burp AI (Pro) | Paid plans | — | — |
+| AI agent | Tool-calling agent + MCP client, bring your own LLM | Burp AI (Pro) | Paid plans | — | — |
 | Scripting | Workflows (no JS engine) | Java / Python extensions | JS / TS plugins | Many languages | Python |
 
 Where Corvid is the better fit:
 
 - You want an open-source tool you can read, patch and ship.
 - You already have tooling built around Caido's API and want it to keep working on an open backend.
-- You drive testing from an AI agent and want MCP without plugins or extra servers.
+- You drive testing from an AI agent and want MCP without plugins or extra servers, in either direction:
+  Corvid serves MCP to your agent, and its own agent uses your MCP servers.
 - You want hints from your own traffic (missing endpoints, IDOR/SSRF candidates, outliers) that stay
   on your machine.
 
@@ -118,7 +123,7 @@ xychart-beta horizontal
 | ![HTTP history](docs/screenshots/history.png) | ![Traffic Intel](docs/screenshots/intel.png) |
 | **HTTP history** with HTTPQL and a request/response split | **Traffic Intel**: predicted endpoints and risky requests |
 | ![Replay](docs/screenshots/replay.png) | ![Assistant](docs/screenshots/assistant.png) |
-| **Replay** with sessions and collections | **AI Assistant** with your own LLM endpoint |
+| **Replay** with sessions and collections | **AI agent**: read-only tools run, the rest wait for approval |
 | ![Findings](docs/screenshots/findings.png) | |
 | **Findings** from you, the passive scanner and MCP agents | |
 
@@ -169,6 +174,21 @@ Tools: `traffic_overview`, `list_requests` (HTTPQL), `get_request`, `send_reques
 `create_finding`, `transform`, and the traffic-model tools `predict_endpoints`, `risky_requests`,
 `find_anomalies`, `similar_requests`, `predict_params`, `next_requests`.
 
+### AI agent and MCP client
+
+The **AI Assistant** page has an **Agent** mode. The model gets Corvid's 18 tools plus the tools of every
+enabled MCP server you add under **MCP servers** (Streamable HTTP with optional headers, or a stdio command
+with optional environment). Each tool call shows up as a card:
+
+- read-only calls (traffic queries, the traffic model, codecs) run on their own unless you switch off
+  **Auto-run read-only**;
+- anything that sends traffic or changes state, and every external tool not annotated as read-only, waits
+  for **Approve** / **Deny** (or **Approve all**); **Stop** ends the run.
+
+The loop lives in `corvid_service::agent` (OpenAI `tool_calls` and Anthropic `tool_use` formats) and the
+MCP client in `corvid_service::mcp_client`. Model and MCP traffic go out over Corvid's own HTTP stack and
+are never recorded in history.
+
 ### Traffic Intel (local model)
 
 `corvid_service::intel` learns from the project history with no LLM and no network: path templates,
@@ -177,6 +197,25 @@ high-value names), predicted parameters, request flow (Markov chain), bug-class 
 open redirect, path traversal, injection-prone, auth, upload, GraphQL, JWT, reflected input),
 anomalies (robust status/size/time outliers) and TF-IDF similar requests. The desktop app shows it
 on the **Traffic Intel** page.
+
+## Known limitations
+
+Things that work differently from what you might expect, or are not done yet:
+
+- **No active scanner.** Findings come from you, the passive scanner, workflows and the AI agent.
+- **Traffic Intel guesses, it does not prove.** An IDOR candidate needs a 2xx response with a body on
+  that endpoint, and gains confidence from several object ids and owner-like fields (email, user id).
+  It still looks at one session only: it does not replay a request as a second user to compare.
+- **HTTP/2:** no h2c, server push or trailers. Upstream h2 opens one connection per stream. A client that
+  speaks HTTP/1 to Corvid reaches the origin over HTTP/1 even when the origin supports h2.
+- **Invisible proxy:** TLS needs SNI (no `SO_ORIGINAL_DST` yet) and only serves HTTP/1.
+- **OOB client:** DNS (A answers, every query type logged) and HTTP only. No SMTP, AAAA/TXT answers or TLS.
+  Real use needs a delegated domain and the privileged ports 53 and 80.
+- **DNS overrides** pin hosts for direct connections only. Requests sent through an upstream proxy are
+  resolved there, and there is no custom resolver.
+- **Desktop-only features:** the AI agent with its MCP server list and StreamQL filters are not exposed
+  over GraphQL or in the web UI yet.
+- **Bodies are buffered** in memory, up to 512 MiB per message.
 
 ## Layout
 

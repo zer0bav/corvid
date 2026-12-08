@@ -11,6 +11,7 @@ use corvid_service::intel::{self, Anomaly, EndpointKey, EndpointPrediction, Next
 use corvid_service::model::Connection;
 use corvid_service::replay::RequestSource;
 use gpui_kit::assets::IconName;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
@@ -46,13 +47,7 @@ const NOT_RISKY: [&str; 2] = ["static", "api"];
 const MAX_HOST_CHIPS: usize = 6;
 const MAX_ROWS: usize = 200;
 
-struct RiskItem {
-    id: i64,
-    host: String,
-    method: String,
-    path: String,
-    tags: Vec<Tag>,
-}
+type RiskItem = intel::Risky;
 
 #[derive(Default)]
 struct HostView {
@@ -393,7 +388,7 @@ impl IntelPage {
             .flex_shrink_0()
             .child(ui::stat_card(IconName::Route, "Endpoints seen", endpoints.to_string(), "distinct method + path templates", theme::CYAN))
             .child(ui::stat_card(IconName::Telescope, "Predicted endpoints", predicted.to_string(), "implied but never requested", theme::ACCENT))
-            .child(ui::stat_card(IconName::ShieldAlert, "Risky requests", risky.to_string(), "candidates for a bug class", theme::ERR))
+            .child(ui::stat_card(IconName::ShieldAlert, "Risky requests", risky.to_string(), "endpoints that fit a bug class", theme::ERR))
             .child(ui::stat_card(IconName::Activity, "Anomalies", anomalies.to_string(), "unusual status, size or timing", theme::VIOLET))
     }
 
@@ -525,6 +520,7 @@ impl IntelPage {
                             .child(clip(format!("{}{}", it.host, it.path)).text_sm().text_color(c(theme::FG)))
                             .child(clip(t.reason.clone()).text_xs().text_color(c(theme::FG_DIM))),
                     )
+                    .when(it.similar > 0, |el| el.child(ui::caption(format!("+{} similar", it.similar))))
                     .child(ui::tag(pct(t.confidence), c(kind_color(selected))))
                     .child(
                         Button::new(("analyze", i))
@@ -714,13 +710,7 @@ fn derive(snap: Snapshot) -> View {
         let hv = HostView { endpoint_count: all.len(), endpoints: all.into_iter().take(50).collect(), predictions: snap.model.predict_endpoints(key.as_deref(), 100) };
         by_host.insert(key, hv);
     }
-    let mut risky = Vec::new();
-    for s in &snap.samples {
-        let tags: Vec<Tag> = intel::classify(s).into_iter().filter(|t| !NOT_RISKY.contains(&t.kind)).collect();
-        if !tags.is_empty() {
-            risky.push(RiskItem { id: s.id, host: s.host.clone(), method: s.method.clone(), path: s.path.clone(), tags });
-        }
-    }
+    let risky = snap.model.risky(&snap.samples, usize::MAX);
     let anomalies = snap.model.anomalies(&snap.samples, 300);
     View { snap, hosts, by_host, risky, anomalies }
 }

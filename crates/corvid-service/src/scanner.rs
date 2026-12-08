@@ -146,6 +146,9 @@ pub fn spawn(svc: &Arc<Service>) {
             if let Err(e) = svc.scan_request(request_id).await {
                 tracing::debug!(request_id, error = %e, "passive scan failed");
             }
+            if let Err(e) = svc.run_passive_workflows(request_id).await {
+                tracing::debug!(request_id, error = %e, "passive workflows failed");
+            }
         }
     });
 }

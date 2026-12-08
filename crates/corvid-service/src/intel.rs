@@ -98,6 +98,25 @@ pub struct Tag {
     pub reason: String,
 }
 
+/// A request worth testing, standing for every request of its endpoint that got the same tags.
+#[derive(Debug, Clone, Serialize)]
+pub struct Risky {
+    pub id: i64,
+    pub method: String,
+    pub host: String,
+    pub path: String,
+    pub status: Option<u16>,
+    pub tags: Vec<Tag>,
+    /// Other requests of the same endpoint with the same tag kinds.
+    pub similar: u32,
+}
+
+/// Tag kinds that describe a request without making it risky.
+pub const NOT_RISKY: [&str; 2] = ["static", "api"];
+
+/// Response fields that suggest the object belongs to someone.
+const OWNER_FIELDS: [&str; 8] = ["\"email\"", "\"user_id\"", "\"userid\"", "\"owner\"", "\"account", "\"phone\"", "\"address\"", "\"username\""];
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Anomaly {
     pub id: i64,
@@ -602,6 +621,82 @@ impl Model {
         v
     }
 
+    /// Risky requests, one per endpoint and tag set, best first.
+    ///
+    /// IDOR needs endpoint-level evidence on top of the per-request tag: some request
+    /// of the endpoint returned a 2xx with a body. Confidence rises when several object
+    /// ids were seen and when the body carries owner-like fields.
+    pub fn risky(&self, samples: &[Sample], limit: usize) -> Vec<Risky> {
+        #[derive(Default)]
+        struct Evidence {
+            ok_body: bool,
+            owner: bool,
+            urls: HashSet<String>,
+        }
+        let mut ev: HashMap<EndpointKey, Evidence> = HashMap::new();
+        for smp in samples {
+            let Some(key) = self.by_id.get(&smp.id) else { continue };
+            let e = ev.entry(key.clone()).or_default();
+            if smp.status.is_some_and(|c| (200..300).contains(&c)) && smp.response_length.unwrap_or(0) > 2 {
+                e.ok_body = true;
+                let body = String::from_utf8_lossy(&smp.response_body[..smp.response_body.len().min(8192)]).to_ascii_lowercase();
+                e.owner |= OWNER_FIELDS.iter().any(|f| body.contains(f));
+            }
+            if e.urls.len() < 8 {
+                e.urls.insert(format!("{}?{}", smp.path, smp.query));
+            }
+        }
+        let mut groups: HashMap<(String, String, String, Vec<&'static str>), Risky> = HashMap::new();
+        let mut order = Vec::new();
+        for smp in samples.iter().rev() {
+            let key = self.by_id.get(&smp.id);
+            let mut tags: Vec<Tag> = classify(smp).into_iter().filter(|t| !NOT_RISKY.contains(&t.kind)).collect();
+            if let Some(t) = tags.iter_mut().find(|t| t.kind == "idor") {
+                let e = key.and_then(|k| ev.get(k));
+                match e {
+                    Some(e) if e.ok_body => {
+                        if e.urls.len() >= 2 {
+                            t.confidence += 0.1;
+                            t.reason.push_str(&format!("; {} different objects requested", e.urls.len()));
+                        }
+                        if e.owner {
+                            t.confidence += 0.1;
+                            t.reason.push_str("; responses carry owner fields (email, user id, …)");
+                        }
+                        t.confidence = t.confidence.min(0.95);
+                    }
+                    _ => t.kind = "",
+                }
+            }
+            tags.retain(|t| !t.kind.is_empty());
+            if tags.is_empty() {
+                continue;
+            }
+            let mut kinds: Vec<&'static str> = tags.iter().map(|t| t.kind).collect();
+            kinds.sort_unstable();
+            let (h, m, tpl) = match key {
+                Some(k) => (k.host.clone(), k.method.clone(), k.template.clone()),
+                None => (smp.host.clone(), smp.method.clone(), smp.path.clone()),
+            };
+            let gk = (h, m, tpl, kinds);
+            match groups.get_mut(&gk) {
+                Some(r) => r.similar += 1,
+                None => {
+                    order.push(gk.clone());
+                    groups.insert(
+                        gk,
+                        Risky { id: smp.id, method: smp.method.clone(), host: smp.host.clone(), path: smp.path.clone(), status: smp.status, tags, similar: 0 },
+                    );
+                }
+            }
+        }
+        let mut out: Vec<Risky> = order.into_iter().filter_map(|k| groups.remove(&k)).collect();
+        let best = |r: &Risky| r.tags.iter().map(|t| t.confidence).fold(0.0f32, f32::max);
+        out.sort_by(|a, b| best(b).total_cmp(&best(a)).then(b.id.cmp(&a.id)));
+        out.truncate(limit);
+        out
+    }
+
     pub fn endpoint_of(&self, id: i64) -> Option<&EndpointKey> {
         self.by_id.get(&id)
     }
@@ -1061,5 +1156,29 @@ mod tests {
         let sim = m.similar(1, 3);
         assert!(sim.iter().take(3).all(|x| [4, 5, 6, 7, 8].contains(&x.id)), "{sim:?}");
         assert!(m.similar(999, 3).is_empty());
+    }
+
+    #[test]
+    fn risky_groups_endpoints_and_needs_idor_evidence() {
+        let mut c = Vec::new();
+        for i in 1..=5 {
+            let mut x = s(i, "GET", &format!("/api/v1/users/{i}"), "", 200, 60);
+            x.response_body = format!(r#"{{"id":{i},"email":"u{i}@shop.test"}}"#).into_bytes();
+            c.push(x);
+        }
+        // Enforced endpoint: every object answers 403.
+        c.push(s(6, "GET", "/api/v1/invoices/9", "", 403, 20));
+        c.push(s(7, "GET", "/api/v1/invoices/10", "", 403, 20));
+        c.push(s(8, "GET", "/fetch?url=http://169.254.169.254/", "", 200, 10));
+        let m = Model::build(&c);
+        let r = m.risky(&c, 50);
+        let idor: Vec<&Risky> = r.iter().filter(|x| x.tags.iter().any(|t| t.kind == "idor")).collect();
+        assert_eq!(idor.len(), 1, "{r:#?}");
+        assert_eq!(idor[0].id, 5);
+        assert_eq!(idor[0].similar, 4);
+        let t = idor[0].tags.iter().find(|t| t.kind == "idor").unwrap();
+        assert!(t.confidence > 0.7 && t.reason.contains("owner"), "{t:?}");
+        assert!(r.iter().any(|x| x.tags.iter().any(|t| t.kind == "ssrf")));
+        assert!(!r.iter().any(|x| x.path.contains("invoices") && x.tags.iter().any(|t| t.kind == "idor")));
     }
 }

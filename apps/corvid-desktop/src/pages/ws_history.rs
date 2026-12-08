@@ -247,7 +247,7 @@ impl WsHistoryPage {
         let Some((m, payload)) = self.messages.iter().find(|(m, _)| m.id == id) else { return };
         self.compose_to_server = m.direction == "CLIENT_TO_SERVER";
         self.compose_binary = m.format != "TEXT";
-        let text = String::from_utf8_lossy(payload).into_owned();
+        let text = if self.compose_binary { to_hex(payload) } else { String::from_utf8_lossy(payload).into_owned() };
         self.compose.update(cx, |e, cx| e.set_value(text, window, cx));
         self.compose_status = None;
         cx.notify();
@@ -258,7 +258,19 @@ impl WsHistoryPage {
         if self.sending {
             return;
         }
-        let payload = self.compose.read(cx).value().to_string().into_bytes();
+        let value = self.compose.read(cx).value().to_string();
+        let payload = if self.compose_binary {
+            match from_hex(&value) {
+                Ok(b) => b,
+                Err(e) => {
+                    self.compose_status = Some((false, e.into()));
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            value.into_bytes()
+        };
         let (to_server, text) = (self.compose_to_server, !self.compose_binary);
         self.sending = true;
         self.compose_status = None;
@@ -279,6 +291,31 @@ impl WsHistoryPage {
         .detach();
     }
 
+    /// Switch between Text and Binary, converting the editor between UTF-8 and hex.
+    fn set_binary(&mut self, binary: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.compose_binary == binary {
+            return;
+        }
+        let value = self.compose.read(cx).value().to_string();
+        let converted = if binary {
+            Some(to_hex(value.as_bytes()))
+        } else {
+            match from_hex(&value) {
+                Ok(b) => Some(String::from_utf8_lossy(&b).into_owned()),
+                Err(e) => {
+                    self.compose_status = Some((false, e.into()));
+                    None
+                }
+            }
+        };
+        if let Some(v) = converted {
+            self.compose_binary = binary;
+            self.compose_status = None;
+            self.compose.update(cx, |e, cx| e.set_value(v, window, cx));
+        }
+        cx.notify();
+    }
+
     fn composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let live = self.selected_stream.is_some_and(|id| self.live.contains(&id));
         let toggle = |id: &'static str, label: &'static str, on: bool| {
@@ -297,6 +334,7 @@ impl WsHistoryPage {
                     .gap_2()
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap_1()
                             .items_center()
                             .child(toggle("ws-to-server", "To server", self.compose_to_server).on_click(cx.listener(|this, _, _, cx| {
@@ -308,15 +346,9 @@ impl WsHistoryPage {
                                 cx.notify();
                             })))
                             .child(div().w(px(8.)))
-                            .child(toggle("ws-fmt-text", "Text", !self.compose_binary).on_click(cx.listener(|this, _, _, cx| {
-                                this.compose_binary = false;
-                                cx.notify();
-                            })))
-                            .child(toggle("ws-fmt-bin", "Binary", self.compose_binary).on_click(cx.listener(|this, _, _, cx| {
-                                this.compose_binary = true;
-                                cx.notify();
-                            })))
-                            .child(div().flex_1())
+                            .child(toggle("ws-fmt-text", "Text", !self.compose_binary).on_click(cx.listener(|this, _, window, cx| this.set_binary(false, window, cx))))
+                            .child(toggle("ws-fmt-bin", "Binary (hex)", self.compose_binary).on_click(cx.listener(|this, _, window, cx| this.set_binary(true, window, cx))))
+                            .child(div().flex_1().min_w(px(8.)))
                             .child(
                                 Button::new("ws-load")
                                     .ghost()
@@ -393,5 +425,33 @@ impl Render for WsHistoryPage {
                     .child(div().flex_1().min_h_0().child(self.detail.clone()))
                     .when(self.selected_stream.is_some(), |d| d.child(self.composer(cx))),
             ))
+    }
+}
+
+/// Bytes as space-separated hex pairs, 16 per line.
+fn to_hex(b: &[u8]) -> String {
+    b.chunks(16).map(|row| row.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n")
+}
+
+/// Parse hex, ignoring whitespace and an optional `0x` prefix per byte group.
+fn from_hex(s: &str) -> Result<Vec<u8>, String> {
+    let digits: String = s.split_whitespace().map(|w| w.trim_start_matches("0x")).collect();
+    if !digits.len().is_multiple_of(2) {
+        return Err("Hex needs an even number of digits".into());
+    }
+    (0..digits.len()).step_by(2).map(|i| u8::from_str_radix(&digits[i..i + 2], 16).map_err(|_| format!("Not hex: {}", &digits[i..i + 2]))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{from_hex, to_hex};
+
+    #[test]
+    fn hex_round_trip() {
+        let b: Vec<u8> = (0..=40).collect();
+        assert_eq!(from_hex(&to_hex(&b)).unwrap(), b);
+        assert_eq!(from_hex("0x48 0x69").unwrap(), b"Hi");
+        assert!(from_hex("abc").is_err());
+        assert!(from_hex("zz").is_err());
     }
 }

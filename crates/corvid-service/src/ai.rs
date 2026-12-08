@@ -224,7 +224,7 @@ fn extract_reply(cfg: &AiConfig, v: &Value) -> Result<String> {
 }
 
 /// Split a base URL into `(host, port, tls, path_prefix)`.
-fn parse_base_url(url: &str) -> Result<(String, u16, bool, String)> {
+pub(crate) fn parse_base_url(url: &str) -> Result<(String, u16, bool, String)> {
     let (tls, rest) = if let Some(r) = url.trim().strip_prefix("https://") {
         (true, r)
     } else if let Some(r) = url.trim().strip_prefix("http://") {
@@ -245,19 +245,43 @@ fn parse_base_url(url: &str) -> Result<(String, u16, bool, String)> {
 }
 
 /// POST JSON to `base_url + path` over our own HTTP stack; return the response body.
-async fn http_post_json(base_url: &str, path: &str, headers: &[(String, String)], body: &[u8]) -> Result<Vec<u8>> {
+pub(crate) async fn http_post_json(base_url: &str, path: &str, headers: &[(String, String)], body: &[u8]) -> Result<Vec<u8>> {
+    let resp = http_post(base_url, path, headers, body, "application/json").await?;
+    if !(200..300).contains(&resp.status) {
+        let snippet = String::from_utf8_lossy(&resp.body);
+        let snippet = snippet.chars().take(500).collect::<String>();
+        return Err(Error::Upstream(format!("AI endpoint returned HTTP {}: {snippet}", resp.status)));
+    }
+    Ok(resp.body)
+}
+
+pub(crate) struct PostResponse {
+    pub status: u16,
+    /// Lower-cased header names.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl PostResponse {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+}
+
+/// POST `body` to `base_url + path`; any status is returned to the caller.
+pub(crate) async fn http_post(base_url: &str, path: &str, headers: &[(String, String)], body: &[u8], accept: &str) -> Result<PostResponse> {
     let (host, port, tls, prefix) = parse_base_url(base_url)?;
     let full_path = format!("{prefix}{path}");
     let host_header = if (tls && port == 443) || (!tls && port == 80) { host.clone() } else { format!("{host}:{port}") };
 
     let io = corvid_proxy::upstream::connect_via(&Target { host: host.clone(), port, tls }, None, None)
         .await
-        .map_err(|e| Error::Upstream(format!("cannot reach AI endpoint {host}:{port}: {e}")))?;
+        .map_err(|e| Error::Upstream(format!("cannot reach {host}:{port}: {e}")))?;
     let mut conn = Conn::new(io);
 
     let mut head = format!("POST {full_path} HTTP/1.1\r\nHost: {host_header}\r\n");
     head.push_str("Content-Type: application/json\r\n");
-    head.push_str("Accept: application/json\r\n");
+    head.push_str(&format!("Accept: {accept}\r\n"));
     head.push_str("User-Agent: corvid\r\n");
     for (name, value) in headers {
         head.push_str(&format!("{name}: {value}\r\n"));
@@ -266,16 +290,11 @@ async fn http_post_json(base_url: &str, path: &str, headers: &[(String, String)]
 
     let mut req = head.into_bytes();
     req.extend_from_slice(body);
-    conn.write_all(&req).await.map_err(|e| Error::Upstream(format!("AI request failed: {e}")))?;
+    conn.write_all(&req).await.map_err(|e| Error::Upstream(format!("request to {host} failed: {e}")))?;
 
-    let resp = conn.read_response("POST").await.map_err(|e| Error::Upstream(format!("AI response failed: {e}")))?;
-    let resp_body = corvid_core::http::decoded_body(&resp.raw);
-    if !(200..300).contains(&resp.status) {
-        let snippet = String::from_utf8_lossy(&resp_body);
-        let snippet = snippet.chars().take(500).collect::<String>();
-        return Err(Error::Upstream(format!("AI endpoint returned HTTP {}: {snippet}", resp.status)));
-    }
-    Ok(resp_body)
+    let resp = conn.read_response("POST").await.map_err(|e| Error::Upstream(format!("response from {host} failed: {e}")))?;
+    let headers = resp.headers.iter().map(|h| (h.name.to_ascii_lowercase(), String::from_utf8_lossy(&h.value).into_owned())).collect();
+    Ok(PostResponse { status: resp.status, headers, body: corvid_core::http::decoded_body(&resp.raw) })
 }
 
 #[cfg(test)]

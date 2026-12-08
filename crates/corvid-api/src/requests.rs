@@ -194,7 +194,7 @@ impl Request {
         Ok(Blob(self.project.raw(self.row.raw_id).await.map_err(db)?))
     }
     async fn response(&self) -> Option<Response> {
-        self.row.response.clone().map(|row| Response { row, project: self.project.clone() })
+        self.row.response.clone().map(|row| Response { row, project: self.project.clone(), held_raw: None })
     }
     async fn edits(&self) -> Vec<Request> {
         Vec::new()
@@ -211,6 +211,26 @@ impl Request {
 pub struct Response {
     pub row: ResponseRow,
     pub project: Arc<Project>,
+    /// Bytes of a response held by intercept that has no stored row yet.
+    pub held_raw: Option<Vec<u8>>,
+}
+
+impl Response {
+    /// A response held by intercept (not stored yet), shown from its raw bytes. Its id is 0.
+    pub fn held(raw: Vec<u8>, created_at: &str, project: Arc<Project>) -> Self {
+        let status = corvid_core::http::parse_head(&raw).map(|h| h.status() as i64).unwrap_or(0);
+        let row = ResponseRow {
+            id: 0,
+            status_code: status,
+            length: raw.len() as i64,
+            roundtrip_time: 0,
+            alteration: "NONE".into(),
+            edited: false,
+            raw_id: 0,
+            created_at: created_at.to_string(),
+        };
+        Response { row, project, held_raw: Some(raw) }
+    }
 }
 
 #[Object]
@@ -237,6 +257,9 @@ impl Response {
         Timestamp::from_stored(&self.row.created_at)
     }
     async fn raw(&self) -> Result<Blob> {
+        if let Some(raw) = &self.held_raw {
+            return Ok(Blob(raw.clone()));
+        }
         Ok(Blob(self.project.raw(self.row.raw_id).await.map_err(db)?))
     }
     async fn edits(&self) -> Vec<Response> {
