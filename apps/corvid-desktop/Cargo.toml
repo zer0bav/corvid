@@ -1,0 +1,27 @@
+[package]
+name = "corvid-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "corvid native desktop app"
+
+[[bin]]
+name = "corvid-desktop"
+path = "src/main.rs"
+
+[dependencies]
+corvid-server.workspace = true
+corvid-service.workspace = true
+corvid-store.workspace = true
+corvid-proxy.workspace = true
+corvid-core.workspace = true
+corvid-httpql.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+gpui-kit = { version = "=0.13.0", features = ["tree-sitter"] }
+# gpui-kit enables only X11; Wayland is switched on through the platform crate.
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["wayland", "x11", "font-kit", "runtime_shaders"] }

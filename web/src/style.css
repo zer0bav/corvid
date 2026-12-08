@@ -1,0 +1,43 @@
+:root {
+  --bg: #0e0f12;
+  --bg-1: #15171c;
+  --bg-2: #1c1f26;
+  --bg-3: #252932;
+  --line: #2c313b;
+  --fg: #d7dae0;
+  --fg-dim: #8a909c;
+  --fg-faint: #5c6270;
+  --accent: #e8a33d;
+  --accent-fg: #14110a;
+  --sel: #2a3346;
+  --ok: #5fbf77;
+  --redir: #5aa9e6;
+  --warn: #e8a33d;
+  --err: #e5534b;
+  --mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+  --sans: "Inter", system-ui, sans-serif;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; border-radius: 0 !important; }
+html, body, #app { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 13px/1.4 var(--sans); }
+button, input, select, textarea { font: inherit; color: inherit; }
+button {
+  background: var(--bg-3); border: 1px solid var(--line); padding: 4px 10px; cursor: pointer;
+}
+button:hover { border-color: var(--fg-faint); }
+button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
+button.danger:hover { border-color: var(--err); color: var(--err); }
+input, select, textarea { background: var(--bg-1); border: 1px solid var(--line); padding: 4px 8px; outline: none; }
+input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+.mono { font-family: var(--mono); font-size: 12px; }
+.dim { color: var(--fg-dim); }
+.st-2 { color: var(--ok); } .st-3 { color: var(--redir); } .st-4 { color: var(--warn); } .st-5 { color: var(--err); } .st-none { color: var(--fg-faint); }
+.toolbar { display: flex; gap: 8px; align-items: center; padding: 8px; border-bottom: 1px solid var(--line); background: var(--bg-1); }
+.page { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.error { color: var(--err); padding: 4px 8px; }
+table.grid { width: 100%; border-collapse: collapse; table-layout: fixed; }
+table.grid th { position: sticky; top: 0; background: var(--bg-2); text-align: left; font-weight: 500; color: var(--fg-dim); padding: 4px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+table.grid td { padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid #1a1d23; }
+table.grid tr:hover td { background: var(--bg-2); }
+table.grid tr.selected td { background: var(--sel); }
+::-webkit-scrollbar { width: 10px; height: 10px; } ::-webkit-scrollbar-thumb { background: var(--bg-3); } ::-webkit-scrollbar-track { background: var(--bg); }

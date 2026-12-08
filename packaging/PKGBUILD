@@ -1,0 +1,42 @@
+# Maintainer: corvid contributors
+pkgname=corvid
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Open-source, clean-room web security proxy with a Caido-compatible GraphQL API"
+arch=('x86_64')
+url="https://github.com/corvid/corvid"
+license=('MIT' 'Apache')
+depends=('gcc-libs' 'openssl')
+makedepends=('rust' 'cargo' 'nodejs' 'npm')
+provides=('corvid' 'corvid-desktop')
+# For a release tarball, point source at the tagged archive and set sha256sums.
+source=()
+sha256sums=()
+
+build() {
+  cd "$startdir"
+  # Build the embedded web UI, then both binaries.
+  (cd web && npm ci && npm run build)
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --release --locked -p corvid-cli
+  cargo build --release --locked -p corvid-desktop
+}
+
+check() {
+  cd "$startdir"
+  cargo test --release --locked --workspace
+}
+
+package() {
+  cd "$startdir"
+  install -Dm755 target/release/corvid         "$pkgdir/usr/bin/corvid"
+  install -Dm755 target/release/corvid-desktop "$pkgdir/usr/bin/corvid-desktop"
+
+  install -Dm644 packaging/corvid-desktop.desktop "$pkgdir/usr/share/applications/corvid-desktop.desktop"
+  install -Dm644 packaging/corvid.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/corvid.svg"
+
+  install -Dm644 LICENSE-MIT    "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
+  install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
+  install -Dm644 README.md      "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

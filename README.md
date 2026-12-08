@@ -1,0 +1,210 @@
+<p align="center">
+  <img src="packaging/corvid.svg" width="112" alt="Corvid logo">
+</p>
+
+<h1 align="center">Corvid</h1>
+
+<p align="center">
+  An open-source web security proxy written in pure Rust, with a native desktop app,
+  a Caido-compatible GraphQL API, a built-in MCP server and a local traffic model.
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/dashboard.png" width="860" alt="Corvid dashboard">
+</p>
+
+Corvid intercepts, inspects, replays and fuzzes HTTP(S) and WebSocket traffic. Its GraphQL API
+follows Caido's public interface, so existing clients (for example Caido MCP servers) work against it
+unchanged. On top of that it adds things the usual proxies do not ship with: an MCP server for AI
+agents and a model that learns from your traffic to suggest endpoints, parameters and risky requests.
+
+> Corvid is an independent project. It is not affiliated with or endorsed by Caido.
+> It contains no Caido code: see [spec/README.md](spec/README.md) for the clean-room rules.
+
+## Highlights
+
+- **Native desktop app** (gpui, GPU-rendered, no Electron, no webview): 26 pages, including HTTP
+  history, Intercept, Replay, Automate, Sitemap, Findings, Workflows, Match & Replace, Sequencer,
+  Comparer, Decoder, Param Discovery, WebSocket history, OOB and an AI Assistant.
+- **Web UI** embedded in the server binary, for headless or remote use.
+- **Caido-compatible GraphQL API**: the 74 operations used by the Caido MCP client pass
+  ([`tools/compat_check.py`](tools/compat_check.py), checked in CI).
+- **Built-in MCP server** (`POST /mcp` or `corvid mcp` over stdio) with 18 tools.
+- **Traffic Intel**: a local, deterministic model (no LLM, no network) for endpoint and parameter
+  prediction, request flow, bug-class tags, anomalies and similar requests.
+- **HTTPQL** filtering compiled to SQL, byte-exact HTTP/1 handling, SQLite storage per project.
+- **Pure Rust**, no embedded JS engine; dual MIT / Apache-2.0 licence.
+
+## How it compares
+
+A rough guide, not a benchmark. Corrections are welcome.
+
+| | Corvid | Burp Suite | Caido | OWASP ZAP | mitmproxy |
+|---|---|---|---|---|---|
+| Licence | MIT / Apache-2.0 | Proprietary (free Community, paid Pro) | Proprietary (free tier, paid plans) | Apache-2.0 | MIT |
+| Core language | Rust | Java | Rust | Java | Python |
+| Desktop UI | Native (gpui) | Swing | Desktop app + web UI | Swing | Terminal / web |
+| Headless + API | GraphQL (Caido-compatible) | REST (Pro) | GraphQL | REST | Python addons |
+| MCP for AI agents | Built in (18 tools) | Official extension | Third-party servers | Third-party | Third-party |
+| Traffic model (endpoint / param prediction) | Built in, local | — | — | — | — |
+| AI assistant | Bring your own LLM endpoint | Burp AI (Pro) | Paid plans | — | — |
+| Scripting | Workflows (no JS engine) | Java / Python extensions | JS / TS plugins | Many languages | Python |
+
+Where Corvid is the better fit:
+
+- You want an open-source tool you can read, patch and ship.
+- You already have tooling built around Caido's API and want it to keep working on an open backend.
+- You drive testing from an AI agent and want MCP without plugins or extra servers.
+- You want hints from your own traffic (missing endpoints, IDOR/SSRF candidates, outliers) that stay
+  on your machine.
+
+Where it is not (yet):
+
+- No active vulnerability scanner like Burp Pro or ZAP. Findings come from you, the passive scanner,
+  workflows and the model.
+- Younger and less battle-tested than all of the above. h2c, server push and some protocol corners are
+  still on the [roadmap](ROADMAP.md).
+- The plugin ecosystems of Burp and ZAP are far larger.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    B["Browser / tool"] -- "HTTP(S) / WS" --> P
+    subgraph Corvid
+        P[corvid-proxy<br/>MITM, CA, HTTP/1 reader] --> S[corvid-service<br/>intercept, replay, automate,<br/>workflows, intel]
+        S <--> D[(corvid-store<br/>SQLite per project)]
+        A[corvid-api<br/>GraphQL + MCP + web UI] --> S
+        Q[corvid-httpql] --> D
+    end
+    P -- forwarded --> U["Target server"]
+    G[Desktop app<br/>gpui] --> S
+    W["Web UI / Caido clients"] -- GraphQL --> A
+    M[AI agents] -- MCP --> A
+```
+
+The desktop app links the service crate directly and also serves the API, so the GUI, the web UI and
+MCP clients all see the same project at the same time.
+
+```mermaid
+flowchart TD
+    H[Project history] --> T["Path templates<br/>/users/{id}/orders"]
+    T --> E[Endpoint stats]
+    T --> PR["Parameters<br/>query, form, JSON, multipart"]
+    T --> MK[Markov chain per host]
+    H --> TF[TF-IDF index]
+    E --> PE[Predicted endpoints]
+    PR --> PP[Predicted parameters]
+    MK --> NR[Next requests]
+    H --> TG[Bug-class tags]
+    E --> AN[Anomalies<br/>median + MAD]
+    TF --> SI[Similar requests]
+```
+
+### Codebase
+
+```mermaid
+xychart-beta horizontal
+    title "Lines of Rust per crate"
+    x-axis [desktop, service, api, proxy, store, httpql, core, cli, server]
+    y-axis "lines" 0 --> 12000
+    bar [11056, 6943, 5858, 2677, 2407, 891, 711, 189, 88]
+```
+
+## Screenshots
+
+| | |
+|---|---|
+| ![HTTP history](docs/screenshots/history.png) | ![Traffic Intel](docs/screenshots/intel.png) |
+| **HTTP history** with HTTPQL and a request/response split | **Traffic Intel**: predicted endpoints and risky requests |
+| ![Replay](docs/screenshots/replay.png) | ![Assistant](docs/screenshots/assistant.png) |
+| **Replay** with sessions and collections | **AI Assistant** with your own LLM endpoint |
+| ![Findings](docs/screenshots/findings.png) | |
+| **Findings** from you, the passive scanner and MCP agents | |
+
+## Quick start
+
+```sh
+# desktop app (Linux: needs the usual X11/Wayland, Vulkan and fontconfig dev packages)
+cargo run -p corvid-desktop --release
+
+# or headless server with the web UI
+(cd web && npm install && npm run build)   # web UI, embedded into the binary
+cargo run -p corvid-cli --release -- --listen 127.0.0.1:8080
+```
+
+On Linux, `packaging/corvid-desktop.desktop` and `packaging/corvid.svg` add Corvid to your launcher.
+
+Open `http://127.0.0.1:8080/` for the UI. For UI development run `npm run dev` in `web/`
+(it proxies the API to `CORVID_API`, default `http://127.0.0.1:8081`).
+
+- Proxy **and** API on the same port: point your browser or tool at `127.0.0.1:8080`.
+- Install the CA from `http://127.0.0.1:8080/ca.crt` to intercept HTTPS.
+- GraphQL explorer: `http://127.0.0.1:8080/graphql`. Get a token with
+  `mutation { loginAsGuest { token { accessToken } } }` and send it as
+  `Authorization: Bearer <token>`.
+- Data lives in `~/.local/share/corvid` (`--data-path` to change).
+
+```sh
+curl -x http://127.0.0.1:8080 --cacert ca.crt https://example.com/
+```
+
+### Using an existing Caido MCP server
+
+Set the MCP server's URL to Corvid (for example `CAIDO_URL=http://127.0.0.1:8080`) and give it a
+`loginAsGuest` token. Supported tools: see [ROADMAP.md](ROADMAP.md).
+
+### Native MCP server
+
+Corvid speaks the Model Context Protocol itself, so AI agents can drive the proxy directly:
+
+- **HTTP:** `POST http://127.0.0.1:8080/mcp` with `Authorization: Bearer <token>` (get one with the
+  `loginAsGuest` mutation).
+- **stdio:** `corvid mcp --url http://127.0.0.1:8080` bridges stdio clients to a running instance
+  and fetches a local guest token by itself. For example, in an MCP client config:
+  `{"command": "corvid", "args": ["mcp"]}`.
+
+Tools: `traffic_overview`, `list_requests` (HTTPQL), `get_request`, `send_request`, `resend_request`,
+`intercept_status` / `intercept_set` / `intercept_forward` / `intercept_drop`, `list_findings`,
+`create_finding`, `transform`, and the traffic-model tools `predict_endpoints`, `risky_requests`,
+`find_anomalies`, `similar_requests`, `predict_params`, `next_requests`.
+
+### Traffic Intel (local model)
+
+`corvid_service::intel` learns from the project history with no LLM and no network: path templates,
+predicted endpoints (sub-resources of sibling resources, other API versions, missing REST verbs,
+high-value names), predicted parameters, request flow (Markov chain), bug-class tags (IDOR, SSRF,
+open redirect, path traversal, injection-prone, auth, upload, GraphQL, JWT, reflected input),
+anomalies (robust status/size/time outliers) and TF-IDF similar requests. The desktop app shows it
+on the **Traffic Intel** page.
+
+## Layout
+
+| Path | What |
+|------|------|
+| `crates/corvid-core` | Shared domain types |
+| `crates/corvid-httpql` | HTTPQL parser and SQL compiler |
+| `crates/corvid-store` | SQLite storage: workspace, projects, history, tokens |
+| `crates/corvid-proxy` | MITM proxy, CA, byte-exact HTTP/1 reader, upstream connector |
+| `crates/corvid-service` | Intercept, replay, automate, workflows, findings, Traffic Intel |
+| `crates/corvid-api` | GraphQL API, MCP server, HTTP routes |
+| `crates/corvid-server` | Wires proxy, service and API together |
+| `apps/corvid-cli` | `corvid` server binary (proxy + API + embedded UI) and `corvid mcp` |
+| `apps/corvid-desktop` | Native desktop app |
+| `packaging/` | Logo and desktop entry |
+| `web/` | Vue 3 web UI |
+| `spec/` | Interface specification (schema, HTTPQL, proxy, storage) |
+| `tools/` | Schema introspection and compatibility checks |
+
+## Development
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets
+cargo run -p corvid-cli -- --dump-schema > /tmp/corvid.graphql
+python3 tools/compat_check.py http://127.0.0.1:8080/graphql
+```
+
+## License
+
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

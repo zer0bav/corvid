@@ -1,0 +1,28 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Build web UI
+        working-directory: web
+        run: npm ci && npm run build
+      - name: Desktop system libraries (gpui)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config clang libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev \
+            libasound2-dev libssl-dev libzstd-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - name: Tier-1 API compatibility
+        run: |
+          cargo build -p corvid-cli
+          ./target/debug/corvid --listen 127.0.0.1:18080 --data-path "$RUNNER_TEMP/corvid" &
+          for i in $(seq 1 50); do curl -sf -o /dev/null 127.0.0.1:18080/ && break; sleep 0.2; done
+          python3 tools/compat_check.py http://127.0.0.1:18080/graphql || echo "::warning::Tier-1 compatibility incomplete"

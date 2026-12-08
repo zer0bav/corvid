@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Corvid
+GenericName=Web Security Proxy
+Comment=Intercept, inspect and replay HTTP(S) traffic
+Exec=corvid-desktop
+Icon=corvid
+Terminal=false
+Categories=Development;Network;
+Keywords=proxy;http;https;intercept;security;pentest;mitm;
+StartupWMClass=corvid

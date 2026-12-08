@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Corvid icon. Original artwork for this project: a low-poly crow perched on a wire,
+     the proxy sitting on the line the traffic flows through. Square corners, dark base,
+     amber accent, matching the desktop theme. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <rect width="256" height="256" fill="#323846"/>
+  <rect x="6" y="6" width="244" height="244" fill="none" stroke="#e8a33d" stroke-width="6"/>
+  <!-- the wire -->
+  <rect x="18" y="198" width="220" height="8" fill="#e8a33d"/>
+  <!-- legs -->
+  <polygon points="116,170 123,170 121,199 114,199" fill="#06070a"/>
+  <polygon points="136,168 143,168 142,199 135,199" fill="#06070a"/>
+  <!-- tail -->
+  <polygon points="92,146 112,164 54,214 34,204" fill="#06070a"/>
+  <polygon points="92,146 104,156 48,208 40,204" fill="#2c3240"/>
+  <!-- body -->
+  <polygon points="90,108 120,76 156,66 180,86 176,120 158,160 128,178 94,166 80,136" fill="#0b0c10"/>
+  <!-- feather sheen -->
+  <polygon points="98,118 140,122 150,150 126,172 94,158 86,136" fill="#252b38"/>
+  <polygon points="106,130 138,136 130,162 100,150" fill="#353d4f"/>
+  <polygon points="120,80 156,70 150,90 118,98" fill="#1d2230"/>
+  <!-- head -->
+  <polygon points="136,62 164,46 190,56 192,84 166,96 140,84" fill="#0b0c10"/>
+  <!-- heavy beak -->
+  <polygon points="188,58 230,78 190,90" fill="#06070a"/>
+  <polygon points="188,58 230,78 196,70" fill="#3a4152"/>
+  <!-- eye -->
+  <rect x="164" y="62" width="12" height="12" fill="#e8a33d"/>
+  <rect x="169" y="65" width="5" height="6" fill="#06070a"/>
+</svg>
