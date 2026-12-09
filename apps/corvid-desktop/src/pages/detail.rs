@@ -65,13 +65,19 @@ impl MessageDetail {
         }
         let head = http::parse_head(&self.raw);
         match self.tab {
-            Tab::Raw => String::from_utf8_lossy(&self.raw).into_owned(),
+            Tab::Raw => http::display_text(&self.raw, http::MAX_DISPLAY_BODY).0,
             Tab::Pretty => {
                 let ct = head.as_ref().and_then(|h| h.header("content-type"));
                 let body = http::decoded_body(&self.raw);
                 if body.is_empty() {
                     // No body: fall back to the head.
                     headers_text(head.as_ref())
+                } else if http::is_binary_body(ct, &body) {
+                    format!("[binary body, {} bytes: see the Hex tab]", body.len())
+                } else if body.len() > http::MAX_DISPLAY_BODY {
+                    // Pretty-printing and laying out megabytes would block the UI thread.
+                    let cut = &body[..http::MAX_DISPLAY_BODY];
+                    format!("{}\n\n[… {} more bytes not shown]", String::from_utf8_lossy(cut), body.len() - cut.len())
                 } else {
                     http::pretty_body(ct, &body).0
                 }
@@ -79,7 +85,7 @@ impl MessageDetail {
             Tab::Headers => headers_text(head.as_ref()),
             Tab::Params => params_text(head.as_ref(), &self.raw, self.is_request),
             Tab::Cookies => cookies_text(head.as_ref(), self.is_request),
-            Tab::Hex => http::hexdump(&self.raw, 256 * 1024),
+            Tab::Hex => http::hexdump(&self.raw, 64 * 1024),
         }
     }
 

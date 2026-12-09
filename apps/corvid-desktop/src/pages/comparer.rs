@@ -214,48 +214,32 @@ impl Render for ComparerPage {
 }
 
 fn unified_diff(from: &str, to: &str, a: &str, b: &str) -> (String, usize, usize, usize) {
-    let a: Vec<&str> = a.lines().collect();
-    let b: Vec<&str> = b.lines().collect();
-    let (n, m) = (a.len(), b.len());
-    // LCS length table.
-    let mut lcs = vec![vec![0u32; m + 1]; n + 1];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            lcs[i][j] = if a[i] == b[j] { lcs[i + 1][j + 1] + 1 } else { lcs[i + 1][j].max(lcs[i][j + 1]) };
-        }
-    }
-    // Backtrace into a sequence of ops.
-    let (mut i, mut j) = (0usize, 0usize);
-    let mut ops: Vec<(char, &str)> = Vec::new();
-    while i < n && j < m {
-        if a[i] == b[j] {
-            ops.push((' ', a[i]));
-            i += 1;
-            j += 1;
-        } else if lcs[i + 1][j] >= lcs[i][j + 1] {
-            ops.push(('-', a[i]));
-            i += 1;
-        } else {
-            ops.push(('+', b[j]));
-            j += 1;
-        }
-    }
-    while i < n {
-        ops.push(('-', a[i]));
-        i += 1;
-    }
-    while j < m {
-        ops.push(('+', b[j]));
-        j += 1;
-    }
-
-    let added = ops.iter().filter(|o| o.0 == '+').count();
-    let removed = ops.iter().filter(|o| o.0 == '-').count();
-    let same = ops.len() - added - removed;
+    // Myers diff in linear memory, with a deadline: a full LCS table on two large
+    // responses took gigabytes and froze the window.
+    let diff = similar::TextDiff::configure()
+        .algorithm(similar::Algorithm::Myers)
+        .timeout(std::time::Duration::from_millis(500))
+        .diff_lines(a, b);
+    let (n, m) = (a.lines().count(), b.lines().count());
+    let (mut added, mut removed, mut same) = (0, 0, 0);
     let mut out = format!("--- {from}\n+++ {to}\n@@ -1,{} +1,{} @@\n", n.max(1), m.max(1));
-    for (sign, line) in ops {
+    for change in diff.iter_all_changes() {
+        let sign = match change.tag() {
+            similar::ChangeTag::Delete => {
+                removed += 1;
+                '-'
+            }
+            similar::ChangeTag::Insert => {
+                added += 1;
+                '+'
+            }
+            similar::ChangeTag::Equal => {
+                same += 1;
+                ' '
+            }
+        };
         out.push(sign);
-        out.push_str(line);
+        out.push_str(change.value().trim_end_matches(['\n', '\r']));
         out.push('\n');
     }
     (out, added, removed, same)

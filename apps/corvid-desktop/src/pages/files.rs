@@ -21,6 +21,9 @@ pub struct FilesPage {
     content: Entity<EditorState>,
     /// (name, content) queued for the form, applied in `render` where a window exists.
     load: Option<(String, String)>,
+    /// The selected file as loaded, when its content is shown abbreviated
+    /// (binary or very large): (shown text, original bytes).
+    original: Option<(String, Vec<u8>)>,
     error: Option<SharedString>,
     status: Option<SharedString>,
 }
@@ -29,7 +32,7 @@ impl FilesPage {
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("file name, e.g. payload.js"));
         let content = ui::code_editor(window, cx, "");
-        let mut this = FilesPage { backend, files: Vec::new(), selected: None, name, content, load: Some((String::new(), String::new())), error: None, status: None };
+        let mut this = FilesPage { backend, files: Vec::new(), selected: None, name, content, load: Some((String::new(), String::new())), original: None, error: None, status: None };
         this.reload(cx);
         this.listen(cx);
         this
@@ -70,6 +73,7 @@ impl FilesPage {
         self.selected = None;
         self.status = None;
         self.error = None;
+        self.original = None;
         self.load = Some((String::new(), String::new()));
         cx.notify();
     }
@@ -82,13 +86,15 @@ impl FilesPage {
             let p = ws.current().await?;
             let f = p.hosted_file(id).await.ok().flatten()?;
             let content = p.raw(f.content_id).await.ok()?;
-            Some((f.name, String::from_utf8_lossy(&content).to_string()))
+            let (shown, abbreviated) = corvid_core::http::display_text(&content, corvid_core::http::MAX_DISPLAY_BODY);
+            Some((f.name, shown, abbreviated.then_some(content)))
         });
         cx.spawn(async move |this, cx| {
             let got = fut.await.ok().flatten();
             let _ = this.update(cx, |this, cx| {
                 if this.selected == Some(id) {
-                    if let Some((name, content)) = got {
+                    if let Some((name, content, original)) = got {
+                        this.original = original.map(|bytes| (content.clone(), bytes));
                         this.load = Some((name, content));
                         cx.notify();
                     }
@@ -105,9 +111,15 @@ impl FilesPage {
             cx.notify();
             return;
         }
-        let content = self.content.read(cx).value().to_string();
+        let text = self.content.read(cx).value().to_string();
+        // A binary or very large file is shown abbreviated: keep its real bytes
+        // unless the text was changed (which would replace the file with that text).
+        let content = match &self.original {
+            Some((shown, bytes)) if *shown == text => bytes.clone(),
+            _ => text.into_bytes(),
+        };
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.create_hosted_file(&name, content.as_bytes()).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move { svc.create_hosted_file(&name, &content).await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {

@@ -709,6 +709,7 @@ impl CorvidApp {
                 match dest {
                     SendDest::Replay => {}
                     SendDest::Comparer => {
+                        let (text, _) = corvid_core::http::display_text(&raw, corvid_core::http::MAX_DISPLAY_BODY);
                         this.comparer.update(cx, |c, cx| c.send_side(false, text, cx));
                         this.page = Page::Comparer;
                     }
