@@ -79,13 +79,14 @@ impl MessageDetail {
                     let cut = &body[..http::MAX_DISPLAY_BODY];
                     format!("{}\n\n[… {} more bytes not shown]", String::from_utf8_lossy(cut), body.len() - cut.len())
                 } else {
-                    http::pretty_body(ct, &body).0
+                    // Pretty-printed JSON can be several times the input.
+                    http::cap_text(http::pretty_body(ct, &body).0, http::MAX_DISPLAY_BODY)
                 }
             }
             Tab::Headers => headers_text(head.as_ref()),
             Tab::Params => params_text(head.as_ref(), &self.raw, self.is_request),
             Tab::Cookies => cookies_text(head.as_ref(), self.is_request),
-            Tab::Hex => http::hexdump(&self.raw, 64 * 1024),
+            Tab::Hex => http::hexdump(&self.raw, 32 * 1024),
         }
     }
 

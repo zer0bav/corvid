@@ -37,7 +37,7 @@ const QUICK_FILTERS: [(&str, &str); 9] = [
 
 // Right-click row actions. Handled by `CorvidApp` at the window root, which owns every
 // page and the backend; the target row is whatever the menu was opened on.
-actions!(corvid_history, [SendToReplay, SendToComparer, SendToDecoder, AnalyzeWithAi, CopyAsCurl, CopyRaw]);
+actions!(corvid_history, [SendToReplay, SendToComparer, SendResponseToComparer, SendToDecoder, AnalyzeWithAi, CopyAsCurl, CopyRaw]);
 
 fn presets(_: &str) -> Option<String> {
     None
@@ -155,7 +155,8 @@ impl TableDelegate for HistoryDelegate {
     fn context_menu(&mut self, row_ix: usize, menu: PopupMenu, _: &mut Window, _: &mut Context<TableState<Self>>) -> PopupMenu {
         self.menu_row = self.rows.get(row_ix).map(|r| r.id);
         menu.menu("Send to Replay", Box::new(SendToReplay))
-            .menu("Send to Comparer", Box::new(SendToComparer))
+            .menu("Send request to Comparer", Box::new(SendToComparer))
+            .menu("Send response to Comparer", Box::new(SendResponseToComparer))
             .menu("Send to Decoder", Box::new(SendToDecoder))
             .separator()
             .menu("Analyze with AI", Box::new(AnalyzeWithAi))

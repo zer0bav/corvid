@@ -20,7 +20,7 @@ pub struct ComparerPage {
     ignore_case: bool,
     stats: Option<(usize, usize, usize)>,
     status: Option<SharedString>,
-    pending: Option<(bool, String)>,
+    pending: Vec<(bool, String)>,
     swap: bool,
     clear: bool,
 }
@@ -46,14 +46,21 @@ impl ComparerPage {
             ignore_case: false,
             stats: None,
             status: None,
-            pending: None,
+            pending: Vec::new(),
             swap: false,
             clear: false,
         }
     }
 
+    /// Fill the first empty side (Original, then Modified); with both full the
+    /// new text replaces Modified, so two sends in a row compare the two items.
+    pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
+        let left_full = self.pending.iter().any(|(right, _)| !right) || !self.left.read(cx).value().trim().is_empty();
+        self.send_side(left_full, text, cx);
+    }
+
     pub fn send_side(&mut self, right: bool, text: String, cx: &mut Context<Self>) {
-        self.pending = Some((right, text));
+        self.pending.push((right, text));
         self.diff = None;
         self.stats = None;
         cx.notify();
@@ -123,7 +130,7 @@ impl ComparerPage {
 
 impl Render for ComparerPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some((right, text)) = self.pending.take() {
+        for (right, text) in std::mem::take(&mut self.pending) {
             let target = if right { &self.right } else { &self.left };
             target.update(cx, |e, cx| e.set_value(text, window, cx));
         }

@@ -457,8 +457,8 @@ pub fn display_text(raw: &[u8], max: usize) -> (String, bool) {
     let encoded = head.as_ref().is_some_and(|h| h.header("content-encoding").is_some_and(|e| !e.trim().eq_ignore_ascii_case("identity")));
     let mut out = head_text.into_owned();
     if encoded || is_binary_body(ct.as_deref(), body) {
-        let what = if encoded { "encoded" } else { "binary" };
-        out.push_str(&format!("[{what} body, {} bytes{}: see the Hex tab]", body.len(), ct.map(|c| format!(", {c}")).unwrap_or_default()));
+        let (what, tab) = if encoded { ("encoded", "the Pretty tab shows it decoded") } else { ("binary", "see the Hex tab") };
+        out.push_str(&format!("[{what} body, {} bytes{}: {tab}]", body.len(), ct.map(|c| format!(", {c}")).unwrap_or_default()));
         return (out, true);
     }
     if body.len() > max {
@@ -472,6 +472,21 @@ pub fn display_text(raw: &[u8], max: usize) -> (String, bool) {
     }
     out.push_str(&String::from_utf8_lossy(body));
     (out, false)
+}
+
+/// Cut text for an editor to at most `max` bytes (on a char boundary), noting what was left out.
+pub fn cap_text(mut text: String, max: usize) -> String {
+    if text.len() <= max {
+        return text;
+    }
+    let mut cut = max;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let rest = text.len() - cut;
+    text.truncate(cut);
+    text.push_str(&format!("\n\n[… {rest} more bytes not shown]"));
+    text
 }
 
 /// Rebuild a message after its abbreviated `display_text` was edited: the edited
