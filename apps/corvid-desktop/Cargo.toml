@@ -22,6 +22,7 @@ tracing-subscriber.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+similar = "2.7"
 gpui-kit = { version = "=0.13.0", features = ["tree-sitter"] }
 # gpui-kit enables only X11; Wayland is switched on through the platform crate.
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["wayland", "x11", "font-kit", "runtime_shaders"] }

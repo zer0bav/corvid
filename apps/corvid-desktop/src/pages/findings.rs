@@ -118,7 +118,7 @@ impl FindingsPage {
         });
         cx.spawn_in(window, async move |this, cx| {
             let text = match fut.await {
-                Ok(Some(bytes)) => Arc::new(String::from_utf8_lossy(&bytes).into_owned()),
+                Ok(Some(bytes)) => Arc::new(corvid_core::http::display_text(&bytes, corvid_core::http::MAX_DISPLAY_BODY).0),
                 _ => Arc::new("Request no longer available.".to_string()),
             };
             let _ = this.update_in(cx, |this, window, cx| {

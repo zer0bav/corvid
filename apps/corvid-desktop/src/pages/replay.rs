@@ -42,6 +42,8 @@ pub struct ReplayPage {
     sessions: Vec<Stored<ReplaySession>>,
     selected: Option<i64>,
     active_entry: Option<i64>,
+    /// The active request as loaded, when shown abbreviated: (shown text, real bytes).
+    req_original: Option<(String, Vec<u8>)>,
     tls: bool,
     req: Entity<EditorState>,
     resp: Entity<MessageDetail>,
@@ -73,6 +75,7 @@ impl ReplayPage {
             sessions: Vec::new(),
             selected: None,
             active_entry: None,
+            req_original: None,
             tls: true,
             req,
             resp,
@@ -142,8 +145,10 @@ impl ReplayPage {
             let session = svc.replay_session(id).await.ok().flatten()?;
             let entry_id = session.active_entry?;
             let entry = svc.replay_entry(entry_id).await.ok().flatten()?;
-            let (raw, conn) = entry.current();
-            let raw = String::from_utf8_lossy(raw).into_owned();
+            let (raw_bytes, conn) = entry.current();
+            // Binary or huge bodies are shown abbreviated; `send` restores them.
+            let (raw, abbreviated) = corvid_core::http::display_text(raw_bytes, corvid_core::http::MAX_DISPLAY_BODY);
+            let original = abbreviated.then(|| (raw.clone(), raw_bytes.to_vec()));
             let conn = conn.clone();
             // The response, if this entry was already sent.
             let resp = match entry.request_id {
@@ -175,12 +180,13 @@ impl ReplayPage {
                     draft: e.request_id.is_none(),
                 });
             }
-            Some((entry_id, raw, conn, resp, entry.error.clone(), attempts))
+            Some((entry_id, raw, original, conn, resp, entry.error.clone(), attempts))
         });
         cx.spawn(async move |this, cx| {
             let got = fut.await.ok().flatten();
             let _ = this.update(cx, |this, cx| {
-                if let Some((entry_id, raw, conn, resp, err, attempts)) = got {
+                if let Some((entry_id, raw, original, conn, resp, err, attempts)) = got {
+                    this.req_original = original;
                     this.attempts = attempts;
                     this.active_entry = Some(entry_id);
                     this.tls = conn.is_tls;
@@ -220,6 +226,7 @@ impl ReplayPage {
                 if this.selected == Some(id) {
                     this.selected = None;
                     this.active_entry = None;
+                    this.req_original = None;
                 }
                 this.reload(cx);
             });
@@ -229,7 +236,12 @@ impl ReplayPage {
 
     fn send(&mut self, cx: &mut Context<Self>) {
         let (Some(session_id), Some(entry_id)) = (self.selected, self.active_entry) else { return };
-        let raw = self.req.read(cx).value().as_bytes().to_vec();
+        let text = self.req.read(cx).value().to_string();
+        let raw = match &self.req_original {
+            Some((shown, bytes)) if *shown == text => bytes.clone(),
+            Some((_, bytes)) => corvid_core::http::splice_edited_head(&text, bytes),
+            None => text.into_bytes(),
+        };
         let host = self.host.read(cx).value().trim().to_string();
         let port: u16 = self.port.read(cx).value().trim().parse().unwrap_or(if self.tls { 443 } else { 80 });
         let conn = Connection { host, port, is_tls: self.tls, sni: None };
@@ -242,7 +254,7 @@ impl ReplayPage {
             svc.update_replay_draft(entry_id, raw, conn).await.map_err(|e| e.to_string())?;
             let entry = svc.send_replay(session_id).await.map_err(|e| e.to_string())?;
             let (raw, c) = entry.current();
-            let sent_raw = String::from_utf8_lossy(raw).into_owned();
+            let sent_raw = raw.len();
             let conn = c.clone();
             let resp = match entry.request_id {
                 Some(rid) => (async {

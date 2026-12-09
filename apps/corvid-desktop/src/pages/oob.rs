@@ -34,8 +34,8 @@ impl OobPage {
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let domain = cx.new(|cx| InputState::new(window, cx).placeholder("oob domain, e.g. oob.example.com"));
         let public_ip = cx.new(|cx| InputState::new(window, cx).placeholder("A-record IP, e.g. 203.0.113.10"));
-        let dns_listen = cx.new(|cx| InputState::new(window, cx).placeholder("0.0.0.0:53"));
-        let http_listen = cx.new(|cx| InputState::new(window, cx).placeholder("0.0.0.0:80"));
+        let dns_listen = cx.new(|cx| InputState::new(window, cx).placeholder(corvid_service::oob::DEFAULT_DNS_LISTEN));
+        let http_listen = cx.new(|cx| InputState::new(window, cx).placeholder(corvid_service::oob::DEFAULT_HTTP_LISTEN));
         let mut this = OobPage {
             backend,
             cfg: OobConfig::default(),
@@ -128,7 +128,11 @@ impl OobPage {
                         this.cfg = cfg;
                         this.error = None;
                     }
-                    Err(e) => this.error = Some(e.into()),
+                    Err(e) => {
+                        this.error = Some(e.into());
+                        // The service rolls back to disabled on a failed start.
+                        this.reload_config(cx);
+                    }
                 }
                 cx.notify();
             });

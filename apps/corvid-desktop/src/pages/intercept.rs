@@ -83,7 +83,7 @@ impl InterceptPage {
         if self.selected.is_none() || !items.iter().any(|p| Some(p.id) == self.selected) {
             self.selected = items.first().map(|p| p.id);
             if let Some(p) = items.first() {
-                self.load = Some(String::from_utf8_lossy(&p.raw).into_owned());
+                self.load = Some(editor_text(&p.raw).0);
             } else {
                 self.load = Some(String::new());
             }
@@ -136,7 +136,7 @@ impl InterceptPage {
     fn select(&mut self, id: u64, cx: &mut Context<Self>) {
         self.selected = Some(id);
         if let Some(p) = self.items.iter().find(|p| p.id == id) {
-            self.load = Some(String::from_utf8_lossy(&p.raw).into_owned());
+            self.load = Some(editor_text(&p.raw).0);
         }
         cx.notify();
     }
@@ -174,8 +174,19 @@ impl InterceptPage {
         let text = self.editor.read(cx).value().to_string();
         // Unchanged text forwards the original bytes, so binary payloads shown
         // lossily as text are not corrupted.
-        let unchanged = self.items.iter().find(|p| p.id == id).is_some_and(|p| String::from_utf8_lossy(&p.raw) == text);
-        self.backend.service().forward_intercept(id, (!unchanged).then(|| text.into_bytes()), true);
+        // Binary or very large bodies are shown abbreviated; an edit then changes
+        // only the head and the original body bytes are kept.
+        let edited = self.items.iter().find(|p| p.id == id).and_then(|p| {
+            let (shown, abbreviated) = editor_text(&p.raw);
+            if shown == text {
+                None
+            } else if abbreviated {
+                Some(corvid_core::http::splice_edited_head(&text, &p.raw))
+            } else {
+                Some(text.into_bytes())
+            }
+        });
+        self.backend.service().forward_intercept(id, edited, true);
         self.refresh_queue(cx);
     }
 
@@ -400,4 +411,9 @@ impl Render for InterceptPage {
                     .child(div().flex_1().min_w_0().h_full().child(self.panel(cx))),
             )
     }
+}
+
+/// What the intercept editor shows for a message, and whether it is abbreviated.
+fn editor_text(raw: &[u8]) -> (String, bool) {
+    corvid_core::http::display_text(raw, corvid_core::http::MAX_DISPLAY_BODY)
 }

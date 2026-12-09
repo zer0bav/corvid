@@ -28,10 +28,29 @@ pub struct OobConfig {
     pub domain: String,
     /// The A-record value answered for every query, e.g. the public IP of this host.
     pub public_ip: String,
-    /// Address the DNS listener binds to, as `ip:port` (port 53 in production).
+    /// Address the DNS listener binds to, as `ip:port`. Production uses port 53,
+    /// which needs root or CAP_NET_BIND_SERVICE; the default is unprivileged.
     pub dns_listen: String,
-    /// Address the HTTP listener binds to, as `ip:port` (port 80 in production).
+    /// Address the HTTP listener binds to, as `ip:port`. Production uses port 80,
+    /// which needs root or CAP_NET_BIND_SERVICE; the default is unprivileged.
     pub http_listen: String,
+}
+
+/// Unprivileged defaults (8080 is taken by the proxy).
+pub const DEFAULT_DNS_LISTEN: &str = "0.0.0.0:8053";
+pub const DEFAULT_HTTP_LISTEN: &str = "0.0.0.0:8081";
+
+/// A bind failure with a hint at the usual causes.
+fn bind_error(kind: &str, addr: SocketAddr, e: std::io::Error) -> Error {
+    let hint = match e.kind() {
+        std::io::ErrorKind::PermissionDenied if addr.port() < 1024 => {
+            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "<corvid binary>".into());
+            format!(". Ports below 1024 need root: use a port of 1024 or above (e.g. {}) and redirect to it, or run: sudo setcap cap_net_bind_service=+ep {exe}", if kind == "DNS" { DEFAULT_DNS_LISTEN } else { DEFAULT_HTTP_LISTEN })
+        }
+        std::io::ErrorKind::AddrInUse => ". Another program is already listening there; pick another port".to_string(),
+        _ => String::new(),
+    };
+    Error::Invalid(format!("cannot bind OOB {kind} on {addr}: {e}{hint}"))
 }
 
 impl Default for OobConfig {
@@ -40,8 +59,8 @@ impl Default for OobConfig {
             enabled: false,
             domain: String::new(),
             public_ip: "127.0.0.1".to_string(),
-            dns_listen: "0.0.0.0:53".to_string(),
-            http_listen: "0.0.0.0:80".to_string(),
+            dns_listen: DEFAULT_DNS_LISTEN.to_string(),
+            http_listen: DEFAULT_HTTP_LISTEN.to_string(),
         }
     }
 }
@@ -101,13 +120,26 @@ impl Service {
     }
 
     /// Persist a new config, apply it, and notify front ends.
-    pub async fn set_oob_config(self: &Arc<Self>, cfg: OobConfig) -> Result<OobConfig> {
+    pub async fn set_oob_config(self: &Arc<Self>, mut cfg: OobConfig) -> Result<OobConfig> {
+        if cfg.dns_listen.trim().is_empty() {
+            cfg.dns_listen = DEFAULT_DNS_LISTEN.to_string();
+        }
+        if cfg.http_listen.trim().is_empty() {
+            cfg.http_listen = DEFAULT_HTTP_LISTEN.to_string();
+        }
         if cfg.enabled {
             cfg.dns_listen.parse::<SocketAddr>().map_err(|e| Error::Invalid(format!("invalid DNS address {:?}: {e}", cfg.dns_listen)))?;
             cfg.http_listen.parse::<SocketAddr>().map_err(|e| Error::Invalid(format!("invalid HTTP address {:?}: {e}", cfg.http_listen)))?;
         }
         self.workspace.kv_set_json(KEY, &cfg).await?;
-        self.apply_oob().await?;
+        if let Err(e) = self.apply_oob().await {
+            // Do not leave a config marked enabled that cannot start (it would be
+            // retried and fail silently on every launch).
+            cfg.enabled = false;
+            self.workspace.kv_set_json(KEY, &cfg).await?;
+            self.emit(ServiceEvent::OobConfigChanged);
+            return Err(e);
+        }
         self.emit(ServiceEvent::OobConfigChanged);
         Ok(cfg)
     }
@@ -121,8 +153,8 @@ impl Service {
         }
         let dns_addr: SocketAddr = cfg.dns_listen.parse().map_err(|e| Error::Invalid(format!("invalid DNS address {:?}: {e}", cfg.dns_listen)))?;
         let http_addr: SocketAddr = cfg.http_listen.parse().map_err(|e| Error::Invalid(format!("invalid HTTP address {:?}: {e}", cfg.http_listen)))?;
-        let sock = UdpSocket::bind(dns_addr).await.map_err(|e| Error::Invalid(format!("cannot bind OOB DNS on {dns_addr}: {e}")))?;
-        let listener = TcpListener::bind(http_addr).await.map_err(|e| Error::Invalid(format!("cannot bind OOB HTTP on {http_addr}: {e}")))?;
+        let sock = UdpSocket::bind(dns_addr).await.map_err(|e| bind_error("DNS", dns_addr, e))?;
+        let listener = TcpListener::bind(http_addr).await.map_err(|e| bind_error("HTTP", http_addr, e))?;
         let dns = tokio::spawn(serve_dns(self.clone(), sock, cfg.clone()));
         let http = tokio::spawn(serve_http(self.clone(), listener, cfg.clone()));
         *self.oob.lock().expect("oob lock") = Some(OobListeners { dns, http });
@@ -362,6 +394,19 @@ mod tests {
         assert_eq!(u16::from_be_bytes([resp[6], resp[7]]), 1); // ANCOUNT = 1
         // Last 4 bytes are the A record RDATA.
         assert_eq!(&resp[resp.len() - 4..], &[203, 0, 113, 7]);
+    }
+
+    #[test]
+    fn bind_errors_carry_hints() {
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let msg = bind_error("DNS", "0.0.0.0:53".parse().unwrap(), denied).to_string();
+        assert!(msg.contains("cannot bind OOB DNS on 0.0.0.0:53") && msg.contains("setcap") && msg.contains(DEFAULT_DNS_LISTEN));
+        let busy = std::io::Error::from(std::io::ErrorKind::AddrInUse);
+        assert!(bind_error("HTTP", "0.0.0.0:8081".parse().unwrap(), busy).to_string().contains("already listening"));
+        // Defaults are unprivileged.
+        let d = OobConfig::default();
+        assert!(d.dns_listen.parse::<SocketAddr>().unwrap().port() >= 1024);
+        assert!(d.http_listen.parse::<SocketAddr>().unwrap().port() >= 1024);
     }
 
     #[test]

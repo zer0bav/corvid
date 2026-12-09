@@ -58,6 +58,7 @@ struct Toast {
 enum SendDest {
     Replay,
     Comparer,
+    ComparerResponse,
     Decoder,
     CopyCurl,
     CopyRaw,
@@ -66,7 +67,7 @@ use crate::pages::{
     assistant::AssistantPage,
     automate::AutomatePage, comparer::ComparerPage, dashboard::DashboardPage, decoder::DecoderPage, environment::EnvironmentPage, exports::ExportsPage,
     files::FilesPage, filters::FiltersPage, findings::FindingsPage,
-    history::{AnalyzeWithAi, CopyAsCurl, CopyRaw, HistoryPage, SendToComparer, SendToDecoder, SendToReplay},
+    history::{AnalyzeWithAi, CopyAsCurl, CopyRaw, HistoryPage, SendResponseToComparer, SendToComparer, SendToDecoder, SendToReplay},
     intel::IntelPage, intercept::InterceptPage, matchreplace::MatchReplacePage, oob::OobPage, paramdiscovery::ParamDiscoveryPage, plugins::PluginsPage,
     projects::ProjectsPage, replay::ReplayPage, scopes::ScopesPage, search::SearchPage, settings::SettingsPage,
     sequencer::SequencerPage, sitemap::SitemapPage, workflows::WorkflowsPage, ws_history::WsHistoryPage,
@@ -699,7 +700,12 @@ impl CorvidApp {
         let fut = self.backend.call(async move {
             let p = ws.current().await?;
             let r = p.request(id).await.ok().flatten()?;
-            let raw = p.raw(r.raw_id).await.ok()?;
+            // Comparing responses needs the response; requests without one send nothing.
+            let raw = if matches!(dest, SendDest::ComparerResponse) {
+                p.raw(r.response.as_ref()?.raw_id).await.ok()?
+            } else {
+                p.raw(r.raw_id).await.ok()?
+            };
             Some((r.host, r.port as u16, r.is_tls, raw))
         });
         cx.spawn(async move |this, cx| {
@@ -708,8 +714,9 @@ impl CorvidApp {
                 let text = String::from_utf8_lossy(&raw).to_string();
                 match dest {
                     SendDest::Replay => {}
-                    SendDest::Comparer => {
-                        this.comparer.update(cx, |c, cx| c.send_side(false, text, cx));
+                    SendDest::Comparer | SendDest::ComparerResponse => {
+                        let (text, _) = corvid_core::http::display_text(&raw, corvid_core::http::MAX_DISPLAY_BODY);
+                        this.comparer.update(cx, |c, cx| c.send(text, cx));
                         this.page = Page::Comparer;
                     }
                     SendDest::Decoder => {
@@ -935,6 +942,7 @@ impl Render for CorvidApp {
             .on_action(cx.listener(|this, _: &GoFav9, _, cx| this.go(FAVOURITES[8], cx)))
             .on_action(cx.listener(|this, _: &SendToReplay, _, cx| this.send_to(SendDest::Replay, cx)))
             .on_action(cx.listener(|this, _: &SendToComparer, _, cx| this.send_to(SendDest::Comparer, cx)))
+            .on_action(cx.listener(|this, _: &SendResponseToComparer, _, cx| this.send_to(SendDest::ComparerResponse, cx)))
             .on_action(cx.listener(|this, _: &SendToDecoder, _, cx| this.send_to(SendDest::Decoder, cx)))
             .on_action(cx.listener(|this, _: &AnalyzeWithAi, window, cx| this.analyze_with_ai(window, cx)))
             .on_action(cx.listener(|this, _: &CopyAsCurl, _, cx| this.send_to(SendDest::CopyCurl, cx)))

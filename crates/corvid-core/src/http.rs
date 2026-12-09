@@ -409,6 +409,98 @@ fn indent_markup(s: &str) -> String {
     out
 }
 
+/// Largest body shown as text in an editor; larger bodies are cut with a note.
+/// Text editors lay out every line on the UI thread, so megabytes of text (or
+/// binary shown lossily) freeze the window.
+pub const MAX_DISPLAY_BODY: usize = 256 * 1024;
+
+/// Whether a body is binary, judged by content type and then by sniffing.
+pub fn is_binary_body(content_type: Option<&str>, body: &[u8]) -> bool {
+    let ct = content_type.unwrap_or("").to_ascii_lowercase();
+    let textual = ct.starts_with("text/")
+        || ["json", "xml", "javascript", "ecmascript", "html", "css", "x-www-form-urlencoded", "graphql", "yaml", "csv", "x-component"]
+            .iter()
+            .any(|t| ct.contains(t));
+    if textual {
+        return false;
+    }
+    if ["image/", "video/", "audio/", "font/", "application/octet-stream", "application/zip", "application/pdf", "application/wasm", "protobuf", "grpc", "msgpack"]
+        .iter()
+        .any(|t| ct.contains(t))
+    {
+        return true;
+    }
+    let sample = &body[..body.len().min(4096)];
+    if sample.is_empty() {
+        return false;
+    }
+    if sample.contains(&0) {
+        return true;
+    }
+    let odd = sample.iter().filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0c)).count();
+    odd * 20 > sample.len() || std::str::from_utf8(&sample[..sample.len().saturating_sub(3)]).is_err() && odd > 0
+}
+
+/// A raw message as editor text: the head verbatim, and the body unless it is
+/// binary or longer than `max`, in which case a short note stands in for it (or
+/// for the cut part). The flag is true when the text is not the whole message.
+pub fn display_text(raw: &[u8], max: usize) -> (String, bool) {
+    // No blank line: a bare payload (e.g. a WebSocket frame), all body.
+    let end = head_end(raw).unwrap_or(0);
+    let body = &raw[end..];
+    let head_text = String::from_utf8_lossy(&raw[..end]);
+    if body.is_empty() {
+        return (head_text.into_owned(), false);
+    }
+    let head = if end > 0 { parse_head(raw) } else { None };
+    let ct = head.as_ref().and_then(|h| h.header("content-type").map(str::to_string));
+    let encoded = head.as_ref().is_some_and(|h| h.header("content-encoding").is_some_and(|e| !e.trim().eq_ignore_ascii_case("identity")));
+    let mut out = head_text.into_owned();
+    if encoded || is_binary_body(ct.as_deref(), body) {
+        let (what, tab) = if encoded { ("encoded", "the Pretty tab shows it decoded") } else { ("binary", "see the Hex tab") };
+        out.push_str(&format!("[{what} body, {} bytes{}: {tab}]", body.len(), ct.map(|c| format!(", {c}")).unwrap_or_default()));
+        return (out, true);
+    }
+    if body.len() > max {
+        let mut cut = max;
+        while cut > 0 && (body[cut] & 0xC0) == 0x80 {
+            cut -= 1;
+        }
+        out.push_str(&String::from_utf8_lossy(&body[..cut]));
+        out.push_str(&format!("\n\n[… {} more bytes not shown]", body.len() - cut));
+        return (out, true);
+    }
+    out.push_str(&String::from_utf8_lossy(body));
+    (out, false)
+}
+
+/// Cut text for an editor to at most `max` bytes (on a char boundary), noting what was left out.
+pub fn cap_text(mut text: String, max: usize) -> String {
+    if text.len() <= max {
+        return text;
+    }
+    let mut cut = max;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let rest = text.len() - cut;
+    text.truncate(cut);
+    text.push_str(&format!("\n\n[… {rest} more bytes not shown]"));
+    text
+}
+
+/// Rebuild a message after its abbreviated `display_text` was edited: the edited
+/// head with the original body bytes.
+pub fn splice_edited_head(edited: &str, original: &[u8]) -> Vec<u8> {
+    let head_only = match head_end(edited.as_bytes()) {
+        Some(e) => &edited[..e],
+        None => edited,
+    };
+    let mut out = from_editor(head_only);
+    out.extend_from_slice(body(original));
+    out
+}
+
 /// Classic 16-bytes-per-line hex dump.
 pub fn hexdump(data: &[u8], limit: usize) -> String {
     let mut out = String::new();
@@ -524,6 +616,32 @@ pub fn request_for_url(url: &str) -> Option<(Vec<u8>, String, u16, bool)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn display_text_hides_binary_and_cuts_long_bodies() {
+        let mut img = b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n".to_vec();
+        img.extend(std::iter::repeat_n(0u8, 5000));
+        let (t, abbr) = super::display_text(&img, 1024);
+        assert!(abbr && t.starts_with("HTTP/1.1 200 OK") && t.contains("[binary body, 5000 bytes, image/png"));
+
+        let mut big = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n".to_vec();
+        big.extend(std::iter::repeat_n(b'a', 5000));
+        let (t, abbr) = super::display_text(&big, 1024);
+        assert!(abbr && t.contains("[… 3976 more bytes not shown]"));
+
+        let small = b"GET / HTTP/1.1\r\nHost: x\r\n\r\nhello";
+        assert_eq!(super::display_text(small, 1024), (String::from_utf8_lossy(small).into_owned(), false));
+        // Bare binary payload without a head (WebSocket frame).
+        assert!(super::display_text(&[0, 1, 2, 3, 0xff], 1024).1);
+    }
+
+    #[test]
+    fn splice_keeps_original_body() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n\x00\x01\x02";
+        let (shown, _) = super::display_text(raw, 1024);
+        let edited = shown.replace("200 OK", "403 Forbidden");
+        assert_eq!(super::splice_edited_head(&edited, raw), b"HTTP/1.1 403 Forbidden\r\nContent-Type: image/png\r\n\r\n\x00\x01\x02".to_vec());
+    }
+
     use super::*;
 
     const REQ: &[u8] = b"POST /a?x=1&y=%20z HTTP/1.1\r\nHost: h.com\r\nCookie: a=1; b=2\r\nContent-Length: 3\r\n\r\nabc";
