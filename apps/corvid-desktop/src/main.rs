@@ -62,6 +62,14 @@ fn main() {
             KeyBinding::new("alt-7", app::GoFav7, Some("corvid")),
             KeyBinding::new("alt-8", app::GoFav8, Some("corvid")),
             KeyBinding::new("alt-9", app::GoFav9, Some("corvid")),
+            KeyBinding::new("ctrl-tab", app::NextPage, Some("corvid")),
+            KeyBinding::new("ctrl-shift-tab", app::PrevPage, Some("corvid")),
+            KeyBinding::new("ctrl-r", app::SendSelectedToReplay, Some("corvid")),
+            KeyBinding::new("ctrl-m", app::SendSelectedToAutomate, Some("corvid")),
+            KeyBinding::new("ctrl-shift-c", app::SendSelectedToComparer, Some("corvid")),
+            KeyBinding::new("ctrl-shift-d", app::SendSelectedToDecoder, Some("corvid")),
+            KeyBinding::new("ctrl-shift-x", app::CopySelectedCurl, Some("corvid")),
+            KeyBinding::new("ctrl-space", pages::replay::ReplaySend, Some("Replay")),
         ]);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),

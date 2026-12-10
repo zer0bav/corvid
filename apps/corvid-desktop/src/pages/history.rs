@@ -37,7 +37,7 @@ const QUICK_FILTERS: [(&str, &str); 9] = [
 
 // Right-click row actions. Handled by `CorvidApp` at the window root, which owns every
 // page and the backend; the target row is whatever the menu was opened on.
-actions!(corvid_history, [SendToReplay, SendToComparer, SendResponseToComparer, SendToDecoder, AnalyzeWithAi, CopyAsCurl, CopyRaw]);
+actions!(corvid_history, [SendToReplay, SendToAutomate, SendToComparer, SendResponseToComparer, SendToDecoder, AnalyzeWithAi, CopyAsCurl, CopyRaw]);
 
 fn presets(_: &str) -> Option<String> {
     None
@@ -154,14 +154,15 @@ impl TableDelegate for HistoryDelegate {
 
     fn context_menu(&mut self, row_ix: usize, menu: PopupMenu, _: &mut Window, _: &mut Context<TableState<Self>>) -> PopupMenu {
         self.menu_row = self.rows.get(row_ix).map(|r| r.id);
-        menu.menu("Send to Replay", Box::new(SendToReplay))
-            .menu("Send request to Comparer", Box::new(SendToComparer))
+        menu.menu("Send to Replay   Ctrl+R", Box::new(SendToReplay))
+            .menu("Send to Automate   Ctrl+M", Box::new(SendToAutomate))
+            .menu("Send request to Comparer   Ctrl+Shift+C", Box::new(SendToComparer))
             .menu("Send response to Comparer", Box::new(SendResponseToComparer))
-            .menu("Send to Decoder", Box::new(SendToDecoder))
+            .menu("Send to Decoder   Ctrl+Shift+D", Box::new(SendToDecoder))
             .separator()
             .menu("Analyze with AI", Box::new(AnalyzeWithAi))
             .separator()
-            .menu("Copy as cURL", Box::new(CopyAsCurl))
+            .menu("Copy as cURL   Ctrl+Shift+X", Box::new(CopyAsCurl))
             .menu("Copy raw", Box::new(CopyRaw))
     }
 }
@@ -184,6 +185,11 @@ pub struct HistoryPage {
 }
 
 impl HistoryPage {
+    /// Request id of the selected row, for the root's keyboard shortcuts.
+    pub fn selected_id(&self) -> Option<i64> {
+        self.selected.as_ref().map(|r| r.id)
+    }
+
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("HTTPQL filter, e.g. req.host.cont:\"api\" AND resp.code.gte:400"));
         let table = cx.new(|cx| TableState::new(HistoryDelegate::new(), window, cx).col_movable(true).col_resizable(true));
