@@ -17,6 +17,8 @@ use crate::pages::detail::MessageDetail;
 use crate::theme::{self, c, ca};
 use crate::ui;
 
+actions!(corvid_replay, [ReplaySend]);
+
 /// One attempt in a session's history, for the attempt strip.
 #[derive(Clone)]
 struct Attempt {
@@ -550,6 +552,8 @@ impl Render for ReplayPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.apply_load(window, cx);
         h_flex()
+            .key_context("Replay")
+            .on_action(cx.listener(|this, _: &ReplaySend, _, cx| this.send(cx)))
             .size_full()
             .child(
                 v_flex()

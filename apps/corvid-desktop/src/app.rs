@@ -15,7 +15,28 @@ use crate::nav::{Page, NAV};
 
 actions!(
     corvid_desktop,
-    [TogglePalette, ToggleSidebar, ToggleIntercept, ShowShortcuts, GoFav1, GoFav2, GoFav3, GoFav4, GoFav5, GoFav6, GoFav7, GoFav8, GoFav9]
+    [
+        TogglePalette,
+        ToggleSidebar,
+        ToggleIntercept,
+        ShowShortcuts,
+        GoFav1,
+        GoFav2,
+        GoFav3,
+        GoFav4,
+        GoFav5,
+        GoFav6,
+        GoFav7,
+        GoFav8,
+        GoFav9,
+        NextPage,
+        PrevPage,
+        SendSelectedToReplay,
+        SendSelectedToAutomate,
+        SendSelectedToComparer,
+        SendSelectedToDecoder,
+        CopySelectedCurl
+    ]
 );
 
 /// Pages reachable with Alt+1..9, in order.
@@ -37,7 +58,13 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl B", "Collapse or expand the sidebar"),
     ("Ctrl I", "Turn intercept on or off"),
     ("Alt 1…9", "History, Intercept, Replay, Automate, Findings, Dashboard, Decoder, Workflows, AI"),
-    ("Ctrl ↵", "Send in Replay · forward in Intercept"),
+    ("Ctrl Tab", "Next page (Ctrl Shift Tab: previous)"),
+    ("Ctrl R", "Send the selected request to Replay (History, Search, Intercept)"),
+    ("Ctrl M", "Send the selected request to Automate"),
+    ("Ctrl Shift C", "Send the selected request to Comparer"),
+    ("Ctrl Shift D", "Send the selected request to Decoder"),
+    ("Ctrl Shift X", "Copy the selected request as cURL"),
+    ("Ctrl ↵ · Ctrl Space", "Send in Replay · Ctrl ↵ forwards in Intercept"),
     ("Ctrl /", "Show this help"),
     ("Esc", "Close an overlay"),
 ];
@@ -57,6 +84,7 @@ struct Toast {
 #[derive(Clone, Copy)]
 enum SendDest {
     Replay,
+    Automate,
     Comparer,
     ComparerResponse,
     Decoder,
@@ -67,7 +95,7 @@ use crate::pages::{
     assistant::AssistantPage,
     automate::AutomatePage, comparer::ComparerPage, dashboard::DashboardPage, decoder::DecoderPage, environment::EnvironmentPage, exports::ExportsPage,
     files::FilesPage, filters::FiltersPage, findings::FindingsPage,
-    history::{AnalyzeWithAi, CopyAsCurl, CopyRaw, HistoryPage, SendResponseToComparer, SendToComparer, SendToDecoder, SendToReplay},
+    history::{AnalyzeWithAi, CopyAsCurl, CopyRaw, HistoryPage, SendResponseToComparer, SendToAutomate, SendToComparer, SendToDecoder, SendToReplay},
     intel::IntelPage, intercept::InterceptPage, matchreplace::MatchReplacePage, oob::OobPage, paramdiscovery::ParamDiscoveryPage, plugins::PluginsPage,
     projects::ProjectsPage, replay::ReplayPage, scopes::ScopesPage, search::SearchPage, settings::SettingsPage,
     sequencer::SequencerPage, sitemap::SitemapPage, workflows::WorkflowsPage, ws_history::WsHistoryPage,
@@ -377,6 +405,65 @@ impl CorvidApp {
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
         cx.notify();
+    }
+
+    /// Cycle through the Alt+1..9 pages; from any other page, start at the first.
+    fn cycle_page(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let n = FAVOURITES.len();
+        let next = match FAVOURITES.iter().position(|p| *p == self.page) {
+            Some(i) if forward => (i + 1) % n,
+            Some(i) => (i + n - 1) % n,
+            None => 0,
+        };
+        self.go(FAVOURITES[next], cx);
+    }
+
+    /// The history request selected on the current page, for keyboard shortcuts.
+    fn selected_request(&self, cx: &App) -> Option<i64> {
+        match self.page {
+            Page::History => self.history.read(cx).selected_id(),
+            Page::Search => self.search.read(cx).selected_id(),
+            _ => None,
+        }
+    }
+
+    /// Keyboard "send to": route the selected request instead of the right-clicked one.
+    fn send_selected(&mut self, dest: SendDest, cx: &mut Context<Self>) {
+        if matches!(dest, SendDest::Replay) && self.page == Page::Intercept {
+            self.replay_intercepted(cx);
+            return;
+        }
+        let Some(id) = self.selected_request(cx) else {
+            self.toast("Select a request in History or Search first", IconName::Info, theme::WARN, cx);
+            return;
+        };
+        match dest {
+            SendDest::Replay => self.replay_request(id, cx),
+            _ => self.send_raw(id, dest, cx),
+        }
+    }
+
+    /// Clone the selected intercepted request (with any edits) into a new Replay session.
+    fn replay_intercepted(&mut self, cx: &mut Context<Self>) {
+        let Some((raw, connection)) = self.intercept.read(cx).selected_raw(cx) else {
+            self.toast("Select an intercepted request first", IconName::Info, theme::WARN, cx);
+            return;
+        };
+        let svc = self.backend.service();
+        let fut = self.backend.call(async move {
+            svc.create_replay_session(corvid_service::replay::RequestSource::Raw { raw, connection }, None, None).await.map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let r = fut.await.and_then(|r| r);
+            let _ = this.update(cx, |this, cx| match r {
+                Ok(_) => {
+                    this.page = Page::Replay;
+                    this.toast("Intercepted request sent to Replay", IconName::Repeat, theme::OK, cx);
+                }
+                Err(e) => this.toast(format!("Replay failed: {e}"), IconName::Info, theme::ERR, cx),
+            });
+        })
+        .detach();
     }
 
     fn toggle_intercept(&mut self, cx: &mut Context<Self>) {
@@ -714,6 +801,12 @@ impl CorvidApp {
                 let text = String::from_utf8_lossy(&raw).to_string();
                 match dest {
                     SendDest::Replay => {}
+                    SendDest::Automate => {
+                        let connection = corvid_service::model::Connection { host, port, is_tls: tls, sni: None };
+                        this.automate.update(cx, |a, cx| a.new_from_request(raw, connection, cx));
+                        this.page = Page::Automate;
+                        this.toast(format!("Request {id} sent to Automate"), IconName::Zap, theme::OK, cx);
+                    }
                     SendDest::Comparer | SendDest::ComparerResponse => {
                         let (text, _) = corvid_core::http::display_text(&raw, corvid_core::http::MAX_DISPLAY_BODY);
                         this.comparer.update(cx, |c, cx| c.send(text, cx));
@@ -776,6 +869,9 @@ impl CorvidApp {
                 .label(if self.sidebar_collapsed { "Expand sidebar" } else { "Collapse sidebar" })
                 .icon(ui::icon(IconName::PanelLeftClose, 14., theme::FG_DIM))
                 .action(Box::new(ToggleSidebar)),
+            CommandItem::new().label("Send selected request to Replay").icon(ui::icon(IconName::Repeat, 14., theme::FG_DIM)).action(Box::new(SendSelectedToReplay)),
+            CommandItem::new().label("Send selected request to Automate").icon(ui::icon(IconName::Zap, 14., theme::FG_DIM)).action(Box::new(SendSelectedToAutomate)),
+            CommandItem::new().label("Copy selected request as cURL").icon(ui::icon(IconName::Copy, 14., theme::FG_DIM)).action(Box::new(CopySelectedCurl)),
             CommandItem::new().label("Keyboard shortcuts").icon(ui::icon(IconName::Keyboard, 14., theme::FG_DIM)).action(Box::new(ShowShortcuts)),
         ];
         let view = cx.entity();
@@ -941,6 +1037,14 @@ impl Render for CorvidApp {
             .on_action(cx.listener(|this, _: &GoFav8, _, cx| this.go(FAVOURITES[7], cx)))
             .on_action(cx.listener(|this, _: &GoFav9, _, cx| this.go(FAVOURITES[8], cx)))
             .on_action(cx.listener(|this, _: &SendToReplay, _, cx| this.send_to(SendDest::Replay, cx)))
+            .on_action(cx.listener(|this, _: &SendToAutomate, _, cx| this.send_to(SendDest::Automate, cx)))
+            .on_action(cx.listener(|this, _: &NextPage, _, cx| this.cycle_page(true, cx)))
+            .on_action(cx.listener(|this, _: &PrevPage, _, cx| this.cycle_page(false, cx)))
+            .on_action(cx.listener(|this, _: &SendSelectedToReplay, _, cx| this.send_selected(SendDest::Replay, cx)))
+            .on_action(cx.listener(|this, _: &SendSelectedToAutomate, _, cx| this.send_selected(SendDest::Automate, cx)))
+            .on_action(cx.listener(|this, _: &SendSelectedToComparer, _, cx| this.send_selected(SendDest::Comparer, cx)))
+            .on_action(cx.listener(|this, _: &SendSelectedToDecoder, _, cx| this.send_selected(SendDest::Decoder, cx)))
+            .on_action(cx.listener(|this, _: &CopySelectedCurl, _, cx| this.send_selected(SendDest::CopyCurl, cx)))
             .on_action(cx.listener(|this, _: &SendToComparer, _, cx| this.send_to(SendDest::Comparer, cx)))
             .on_action(cx.listener(|this, _: &SendResponseToComparer, _, cx| this.send_to(SendDest::ComparerResponse, cx)))
             .on_action(cx.listener(|this, _: &SendToDecoder, _, cx| this.send_to(SendDest::Decoder, cx)))

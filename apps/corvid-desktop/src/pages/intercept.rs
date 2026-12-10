@@ -40,6 +40,29 @@ enum Toggle {
 }
 
 impl InterceptPage {
+    /// The selected held request as raw bytes (the editor text when edited) plus its
+    /// connection. `None` for responses, WebSocket messages or no selection.
+    pub fn selected_raw(&self, cx: &App) -> Option<(Vec<u8>, corvid_service::Connection)> {
+        let id = self.selected?;
+        let p = self.items.iter().find(|p| p.id == id)?;
+        if p.kind != Kind::Request {
+            return None;
+        }
+        let text = self.editor.read(cx).value().to_string();
+        let raw = {
+            let (shown, abbreviated) = editor_text(&p.raw);
+            if shown == text {
+                p.raw.clone()
+            } else if abbreviated {
+                corvid_core::http::splice_edited_head(&text, &p.raw)
+            } else {
+                text.into_bytes()
+            }
+        };
+        let conn = corvid_service::Connection { host: p.target.host.clone(), port: p.target.port, is_tls: p.target.tls, sni: None };
+        Some((raw, conn))
+    }
+
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = ui::code_editor(window, cx, "http");
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Hold only requests matching HTTPQL, e.g. req.host.cont:\"api\" — Enter saves"));

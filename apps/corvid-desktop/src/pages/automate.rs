@@ -191,10 +191,29 @@ impl AutomatePage {
     }
 
     fn new_session(&mut self, cx: &mut Context<Self>) {
+        let conn = Connection { host: "example.com".into(), port: 443, is_tls: true, sni: None };
+        self.create_session("New attack".into(), conn, default_request("example.com"), cx);
+    }
+
+    /// Create an Automate session from a raw request (e.g. from history) and show it in the editor.
+    pub fn new_from_request(&mut self, raw: Vec<u8>, connection: Connection, cx: &mut Context<Self>) {
+        let line = String::from_utf8_lossy(raw.split(|&b| b == b'\n').next().unwrap_or(&[])).trim().to_string();
+        let mut parts = line.split_whitespace();
+        let name = match (parts.next(), parts.next()) {
+            (Some(m), Some(p)) => {
+                let path: String = p.chars().take(60).collect();
+                format!("{m} {}{path}", connection.host)
+            }
+            _ => "From history".to_string(),
+        };
+        self.create_session(name, connection, raw, cx);
+    }
+
+    fn create_session(&mut self, name: String, connection: Connection, template: Vec<u8>, cx: &mut Context<Self>) {
         let cfg = AutomateConfig {
-            name: "New attack".into(),
-            connection: Connection { host: "example.com".into(), port: 443, is_tls: true, sni: None },
-            template: default_request("example.com"),
+            name,
+            connection,
+            template,
             mode: Mode::Sniper,
             payload_sets: vec![PayloadSet::List(vec![])],
             concurrency: 10,
@@ -208,7 +227,12 @@ impl AutomatePage {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(s)) = fut.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.selected = Some(s.id);
+                    let id = s.id;
+                    if !this.sessions.iter().any(|x| x.id == id) {
+                        this.sessions.insert(0, s);
+                    }
+                    // open() fills the editor (template/host/etc.) from the session data.
+                    this.open(id, cx);
                     this.reload(cx);
                 });
             }

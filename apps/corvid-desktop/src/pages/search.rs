@@ -30,6 +30,11 @@ pub struct SearchPage {
 }
 
 impl SearchPage {
+    /// History request id of the selected result, for the root's keyboard shortcuts.
+    pub fn selected_id(&self) -> Option<i64> {
+        self.selected
+    }
+
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search request & response bytes…"));
         let req_detail = cx.new(|cx| MessageDetail::new(true, window, cx));
