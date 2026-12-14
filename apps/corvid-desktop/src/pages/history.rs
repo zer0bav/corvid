@@ -13,6 +13,7 @@ use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use corvid_store::{PageArgs, RequestRow};
 
+use crate::ai_ui::{self, AiNotify};
 use crate::app::recv;
 use crate::backend::BackendHandle;
 use crate::pages::detail::MessageDetail;
@@ -248,6 +249,12 @@ pub struct HistoryPage {
     /// Note text queued for the note input, applied in `render` (needs a window).
     pending_note: Option<String>,
     note_status: Option<SharedString>,
+    /// The "Ask AI" question row is open.
+    ask_open: bool,
+    ask_input: Entity<InputState>,
+    asking: bool,
+    /// The last query the AI wrote, shown under the filter.
+    ai_query: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -272,8 +279,14 @@ impl HistoryPage {
         let req_detail = cx.new(|cx| MessageDetail::new(true, window, cx));
         let resp_detail = cx.new(|cx| MessageDetail::new(false, window, cx));
         let note = cx.new(|cx| InputState::new(window, cx).placeholder("Add a note for this request…"));
+        let ask_input = cx.new(|cx| InputState::new(window, cx).placeholder("Describe what to find, e.g. \"POST requests to the API that failed with 5xx\""));
 
         let subs = vec![
+            cx.subscribe_in(&ask_input, window, |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    this.ask_ai(window, cx);
+                }
+            }),
             cx.subscribe_in(&filter, window, |this, state, ev: &InputEvent, _, cx| {
                 let value = state.read(cx).value().to_string();
                 let cleared = matches!(ev, InputEvent::Change) && value.trim().is_empty() && !this.applied.is_empty();
@@ -323,6 +336,10 @@ impl HistoryPage {
             note,
             pending_note: None,
             note_status: None,
+            ask_open: false,
+            ask_input,
+            asking: false,
+            ai_query: None,
             _subs: subs,
         };
         this.reload(cx);
@@ -425,6 +442,37 @@ impl HistoryPage {
                     break;
                 }
             }
+        })
+        .detach();
+    }
+
+    /// Turn the question in the "Ask AI" box into HTTPQL and apply it.
+    fn ask_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let question = self.ask_input.read(cx).value().trim().to_string();
+        if question.is_empty() || self.asking {
+            return;
+        }
+        if !ai_ui::ready(cx) {
+            window.dispatch_action(Box::new(AiNotify { text: ai_ui::NOT_CONFIGURED.into(), error: true }), cx);
+            return;
+        }
+        self.asking = true;
+        cx.notify();
+        let svc = self.backend.service();
+        let fut = self.backend.call(async move { svc.ai_suggest_httpql(&question).await.map_err(|e| e.to_string()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let r = fut.await.and_then(|r| r);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.asking = false;
+                match r {
+                    Ok(q) => {
+                        this.ai_query = Some(q.clone());
+                        this.apply_filter(q, window, cx);
+                    }
+                    Err(e) => window.dispatch_action(Box::new(AiNotify { text: format!("AI could not write a filter: {e}"), error: true }), cx),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -588,9 +636,50 @@ impl Render for HistoryPage {
                                 .cleanable(true),
                         ),
                     )
+                    .child({
+                        let ready = ai_ui::ready(cx);
+                        ai_ui::ai_button("hist-ask-ai", "Ask AI", ready)
+                            .tooltip(ui::tip(if ready { "Describe what you're looking for; the AI writes the HTTPQL filter" } else { ai_ui::NOT_CONFIGURED }))
+                            .when(ready, |el| {
+                                el.on_click(cx.listener(|this, _, window, cx| {
+                                    this.ask_open = !this.ask_open;
+                                    if this.ask_open {
+                                        this.ask_input.update(cx, |s, cx| s.focus(window, cx));
+                                    }
+                                    cx.notify();
+                                }))
+                            })
+                    })
                     .child(ui::tag(format!("{} requests", self.count), c(theme::FG_DIM)))
                     .child(ui::icon_button("hist-refresh", IconName::RefreshCw, "Reload", None).on_click(cx.listener(|this, _, _, cx| this.reload(cx)))),
             )
+            .when(self.ask_open, |el| {
+                el.child(
+                    h_flex()
+                        .px_2()
+                        .pb_2()
+                        .gap_2()
+                        .items_center()
+                        .child(ui::icon(IconName::Sparkles, 13., theme::VIOLET))
+                        .child(div().flex_1().child(Input::new(&self.ask_input).small()))
+                        .child(Button::new("hist-ask-go").small().primary().icon(IconName::WandSparkles).label("Write filter").loading(self.asking).on_click(cx.listener(|this, _, window, cx| this.ask_ai(window, cx))))
+                        .child(ui::icon_button("hist-ask-close", IconName::X, "Close", None).on_click(cx.listener(|this, _, _, cx| {
+                            this.ask_open = false;
+                            cx.notify();
+                        }))),
+                )
+                .when_some(self.ai_query.clone(), |el, q| {
+                    el.child(
+                        h_flex()
+                            .px_2()
+                            .pb_2()
+                            .gap_2()
+                            .items_center()
+                            .child(ui::caption("AI filter:"))
+                            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_xs().text_color(c(theme::FG)).child(q)),
+                    )
+                })
+            })
             .child(
                 h_flex()
                     .px_2()
