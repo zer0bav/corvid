@@ -4,6 +4,7 @@ mod nav;
 mod pages;
 mod theme;
 mod ui;
+mod ui_state;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -35,6 +36,7 @@ fn main() {
         .expect("--listen must be host:port");
     let data_path = arg("--data-path").map(PathBuf::from).unwrap_or_else(corvid_server::default_data_path);
 
+    let ui_dir = data_path.clone();
     let backend = match backend::Backend::start(listen, data_path) {
         Ok(b) => b,
         Err(e) => {
@@ -46,7 +48,9 @@ fn main() {
     // The full Lucide catalog: page icons plus the icons components draw.
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
         gpui_kit::init(cx);
-        theme::apply(cx);
+        ui_state::init(ui_dir, cx);
+        let saved = ui_state::get(cx);
+        theme::set(saved.mode, saved.accent, cx);
         cx.bind_keys([
             KeyBinding::new("ctrl-k", app::TogglePalette, None),
             KeyBinding::new("cmd-k", app::TogglePalette, None),
@@ -70,6 +74,11 @@ fn main() {
             KeyBinding::new("ctrl-shift-d", app::SendSelectedToDecoder, Some("corvid")),
             KeyBinding::new("ctrl-shift-x", app::CopySelectedCurl, Some("corvid")),
             KeyBinding::new("ctrl-space", pages::replay::ReplaySend, Some("Replay")),
+            // Outside text inputs only, so typing "/" or arrows still edits text.
+            KeyBinding::new("/", app::FocusSearch, Some("corvid && !Input")),
+            KeyBinding::new("escape", app::Dismiss, Some("corvid && !Input")),
+            KeyBinding::new("down", app::SelectNext, Some("corvid && !Input")),
+            KeyBinding::new("up", app::SelectPrev, Some("corvid && !Input")),
         ]);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),

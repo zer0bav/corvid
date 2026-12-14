@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::command::CommandGroup;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -35,7 +36,13 @@ actions!(
         SendSelectedToAutomate,
         SendSelectedToComparer,
         SendSelectedToDecoder,
-        CopySelectedCurl
+        CopySelectedCurl,
+        FocusSearch,
+        Dismiss,
+        SelectNext,
+        SelectPrev,
+        ToggleNotifications,
+        ToggleTheme
     ]
 );
 
@@ -65,43 +72,50 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl Shift D", "Send the selected request to Decoder"),
     ("Ctrl Shift X", "Copy the selected request as cURL"),
     ("Ctrl ↵ · Ctrl Space", "Send in Replay · Ctrl ↵ forwards in Intercept"),
+    ("Right-click", "Send any request row to Replay, Automate, Comparer, Decoder, AI or the clipboard"),
+    ("/", "Focus the page's search or filter box"),
+    ("↑ ↓", "Move through simple lists (Scopes, Filters, Findings, Environment, Workflows, Files)"),
     ("Ctrl /", "Show this help"),
-    ("Esc", "Close an overlay"),
+    ("Esc", "Close an overlay or dismiss notifications"),
 ];
 
 /// Seconds of traffic shown in the status-bar sparkline.
 const TRAFFIC_WINDOW: usize = 40;
 
-/// A transient message in the bottom-right corner.
+/// How long a non-error toast stays up. Errors stay until dismissed.
+const TOAST_MS: u64 = 4000;
+/// Notifications kept in the bell's history.
+const MAX_NOTICES: usize = 100;
+
+/// A message in the bottom-right corner.
 struct Toast {
     id: u64,
     text: SharedString,
     icon: IconName,
     color: u32,
+    /// Errors stay until dismissed.
+    sticky: bool,
 }
 
-/// Where a right-clicked history request is sent.
-#[derive(Clone, Copy)]
-enum SendDest {
-    Replay,
-    Automate,
-    Comparer,
-    ComparerResponse,
-    Decoder,
-    CopyCurl,
-    CopyRaw,
+/// A past toast, listed under the status-bar bell.
+struct Notice {
+    text: SharedString,
+    icon: IconName,
+    color: u32,
+    at: chrono::DateTime<chrono::Local>,
 }
 use crate::pages::{
     assistant::AssistantPage,
     automate::AutomatePage, comparer::ComparerPage, dashboard::DashboardPage, decoder::DecoderPage, environment::EnvironmentPage, exports::ExportsPage,
     files::FilesPage, filters::FiltersPage, findings::FindingsPage,
-    history::{AnalyzeWithAi, CopyAsCurl, CopyRaw, HistoryPage, SendResponseToComparer, SendToAutomate, SendToComparer, SendToDecoder, SendToReplay},
+    history::HistoryPage,
     intel::IntelPage, intercept::InterceptPage, matchreplace::MatchReplacePage, oob::OobPage, paramdiscovery::ParamDiscoveryPage, plugins::PluginsPage,
     projects::ProjectsPage, replay::ReplayPage, scopes::ScopesPage, search::SearchPage, settings::SettingsPage,
     sequencer::SequencerPage, sitemap::SitemapPage, workflows::WorkflowsPage, ws_history::WsHistoryPage,
 };
 use crate::theme::{self, c, ca};
-use crate::ui;
+use crate::ui::{self, SendDest, SendRequest};
+use crate::ui_state;
 
 pub struct CorvidApp {
     backend: BackendHandle,
@@ -147,6 +161,11 @@ pub struct CorvidApp {
     traffic: VecDeque<u32>,
     toasts: Vec<Toast>,
     next_toast: u64,
+    notices: Vec<Notice>,
+    unread: usize,
+    notices_open: bool,
+    /// The page last written to `ui_state.json`.
+    saved_page: Page,
 }
 
 /// All pages in sidebar order, for the command palette.
@@ -232,7 +251,12 @@ impl CorvidApp {
         })
         .detach();
 
-        let page = std::env::var("CORVID_PAGE").ok().and_then(|s| Page::from_key(&s)).unwrap_or(Page::History);
+        let saved = ui_state::get(cx);
+        let page = std::env::var("CORVID_PAGE")
+            .ok()
+            .and_then(|s| Page::from_key(&s))
+            .or_else(|| saved.last_page.as_deref().and_then(Page::from_key))
+            .unwrap_or(Page::History);
         let mut this = CorvidApp {
             backend,
             page,
@@ -268,13 +292,17 @@ impl CorvidApp {
             palette,
             palette_open: false,
             shortcuts_open: false,
-            sidebar_collapsed: false,
+            sidebar_collapsed: saved.sidebar_collapsed,
             held: 0,
             findings_count: 0,
             intercept_on: false,
             traffic: std::iter::repeat_n(0, TRAFFIC_WINDOW).collect(),
             toasts: Vec::new(),
             next_toast: 0,
+            notices: Vec::new(),
+            unread: 0,
+            notices_open: false,
+            saved_page: page,
         };
         this.refresh_project(cx);
         this.count_traffic(cx);
@@ -383,23 +411,111 @@ impl CorvidApp {
         .detach();
     }
 
-    /// Show a short message in the corner for a few seconds.
+    /// Show a message in the corner and log it under the bell. Errors (`theme::ERR`)
+    /// stay until dismissed; anything else fades after a few seconds.
     pub fn toast(&mut self, text: impl Into<SharedString>, icon: IconName, color: u32, cx: &mut Context<Self>) {
+        let text: SharedString = text.into();
+        let sticky = color == theme::ERR;
         let id = self.next_toast;
         self.next_toast += 1;
-        self.toasts.push(Toast { id, text: text.into(), icon, color });
-        if self.toasts.len() > 4 {
-            self.toasts.remove(0);
+        self.toasts.push(Toast { id, text: text.clone(), icon, color, sticky });
+        if self.toasts.len() > 5 {
+            // Drop the oldest transient one first so errors are not pushed out.
+            let ix = self.toasts.iter().position(|t| !t.sticky).unwrap_or(0);
+            self.toasts.remove(ix);
         }
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(2600)).await;
-            let _ = this.update(cx, |this, cx| {
-                this.toasts.retain(|t| t.id != id);
-                cx.notify();
-            });
-        })
-        .detach();
+        self.notices.push(Notice { text, icon, color, at: chrono::Local::now() });
+        if self.notices.len() > MAX_NOTICES {
+            self.notices.remove(0);
+        }
+        if !self.notices_open {
+            self.unread += 1;
+        }
+        if !sticky {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_millis(TOAST_MS)).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.toasts.retain(|t| t.id != id);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         cx.notify();
+    }
+
+    fn dismiss_toast(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.toasts.retain(|t| t.id != id);
+        cx.notify();
+    }
+
+    fn toggle_notices(&mut self, cx: &mut Context<Self>) {
+        self.notices_open = !self.notices_open;
+        if self.notices_open {
+            self.unread = 0;
+        }
+        cx.notify();
+    }
+
+    /// Esc: close the top-most overlay, else dismiss the toasts.
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if self.shortcuts_open {
+            self.shortcuts_open = false;
+        } else if self.notices_open {
+            self.notices_open = false;
+        } else {
+            self.toasts.clear();
+        }
+        cx.notify();
+    }
+
+    /// Flip between the dark and light palettes, keeping the accent.
+    fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        let mode = if theme::mode() == theme::Mode::Dark { theme::Mode::Light } else { theme::Mode::Dark };
+        let accent = theme::accent();
+        theme::set(mode, accent, cx);
+        ui_state::update(cx, |s| s.mode = mode);
+        self.settings.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        let collapsed = self.sidebar_collapsed;
+        ui_state::update(cx, |s| s.sidebar_collapsed = collapsed);
+        cx.notify();
+    }
+
+    /// `/`: focus the current page's search or filter box, if it has one.
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = match self.page {
+            Page::History => Some(self.history.read(cx).search_input()),
+            Page::Search => Some(self.search.read(cx).search_input()),
+            Page::Intercept => Some(self.intercept.read(cx).search_input()),
+            Page::Scopes => Some(self.scopes.read(cx).search_input()),
+            Page::Filters => Some(self.filters.read(cx).search_input()),
+            Page::Findings => Some(self.findings.read(cx).search_input()),
+            Page::Environment => Some(self.environment.read(cx).search_input()),
+            Page::Workflows => Some(self.workflows.read(cx).search_input()),
+            Page::Files => Some(self.files.read(cx).search_input()),
+            _ => None,
+        };
+        if let Some(input) = input {
+            ui::focus_input(&input, window, cx);
+        }
+    }
+
+    /// ↑/↓ in the simple list pages.
+    fn select_step(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
+        match self.page {
+            Page::Scopes => self.scopes.update(cx, |p, cx| p.select_step(delta, window, cx)),
+            Page::Filters => self.filters.update(cx, |p, cx| p.select_step(delta, window, cx)),
+            Page::Findings => self.findings.update(cx, |p, cx| p.select_step(delta, window, cx)),
+            Page::Environment => self.environment.update(cx, |p, cx| p.select_step(delta, window, cx)),
+            Page::Workflows => self.workflows.update(cx, |p, cx| p.select_step(delta, window, cx)),
+            Page::Files => self.files.update(cx, |p, cx| p.select_step(delta, window, cx)),
+            _ => {}
+        }
     }
 
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -428,7 +544,7 @@ impl CorvidApp {
     }
 
     /// Keyboard "send to": route the selected request instead of the right-clicked one.
-    fn send_selected(&mut self, dest: SendDest, cx: &mut Context<Self>) {
+    fn send_selected(&mut self, dest: SendDest, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(dest, SendDest::Replay) && self.page == Page::Intercept {
             self.replay_intercepted(cx);
             return;
@@ -437,10 +553,7 @@ impl CorvidApp {
             self.toast("Select a request in History or Search first", IconName::Info, theme::WARN, cx);
             return;
         };
-        match dest {
-            SendDest::Replay => self.replay_request(id, cx),
-            _ => self.send_raw(id, dest, cx),
-        }
+        self.send_request(id, dest, window, cx);
     }
 
     /// Clone the selected intercepted request (with any edits) into a new Replay session.
@@ -460,7 +573,7 @@ impl CorvidApp {
                     this.page = Page::Replay;
                     this.toast("Intercepted request sent to Replay", IconName::Repeat, theme::OK, cx);
                 }
-                Err(e) => this.toast(format!("Replay failed: {e}"), IconName::Info, theme::ERR, cx),
+                Err(e) => this.toast(format!("Replay failed: {e}"), IconName::TriangleAlert, theme::ERR, cx),
             });
         })
         .detach();
@@ -514,7 +627,7 @@ impl CorvidApp {
             .cursor_pointer()
             .border_l_2()
             .border_color(if active { c(theme::ACCENT) } else { ca(theme::ACCENT, 0.0) })
-            .when(active, |el| el.bg(ca(theme::ACCENT, 0.10)))
+            .when(active, |el| el.bg(theme::selection()))
             .when(!active, |el| el.hover(|s| s.bg(c(theme::BG_2))))
             .on_click(cx.listener(move |this, _, _, cx| this.go(page, cx)))
             .child(ui::icon(page.icon(), 15., if active { theme::ACCENT } else { theme::FG_DIM }))
@@ -526,7 +639,7 @@ impl CorvidApp {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_sm()
-                        .text_color(c(if active { theme::FG } else { 0xb4b9c4 }))
+                        .text_color(c(if active { theme::FG } else { theme::FG_SOFT }))
                         .when(active, |d| d.font_weight(FontWeight::MEDIUM))
                         .child(page.label()),
                 )
@@ -596,10 +709,8 @@ impl CorvidApp {
                     .border_color(c(theme::LINE))
                     .cursor_pointer()
                     .hover(|s| s.bg(c(theme::BG_2)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sidebar_collapsed = !this.sidebar_collapsed;
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+                    .tooltip(ui::tip("Collapse or expand the sidebar  (Ctrl B)"))
                     .child(ui::icon(if collapsed { IconName::PanelLeftOpen } else { IconName::PanelLeftClose }, 15., theme::FG_DIM))
                     .when(!collapsed, |el| el.child(div().flex_1().text_xs().text_color(c(theme::FG_DIM)).child("Collapse")).child(ui::kbd("Ctrl B"))),
             )
@@ -649,6 +760,7 @@ impl CorvidApp {
                     .bg(if on { ca(theme::ACCENT, 0.12) } else { c(theme::BG_2) })
                     .hover(|s| s.bg(c(theme::BG_3)))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_intercept(cx)))
+                    .tooltip(ui::tip("Turn intercept on or off  (Ctrl I)"))
                     .child(ui::icon(if on { IconName::Hand } else { IconName::Play }, 13., if on { theme::ACCENT } else { theme::OK }))
                     .child(div().text_xs().text_color(c(theme::FG)).child(if on { "Intercept on" } else { "Passthrough" }))
                     .when(self.held > 0, |el| el.child(div().px_1().text_xs().text_color(c(theme::ACCENT_FG)).bg(c(theme::ACCENT)).child(self.held.to_string()))),
@@ -686,11 +798,12 @@ impl CorvidApp {
                         this.shortcuts_open = !this.shortcuts_open;
                         cx.notify();
                     }))
+                    .tooltip(ui::tip("Keyboard shortcuts  (Ctrl /)"))
                     .child(ui::icon(IconName::Keyboard, 14., theme::FG_DIM)),
             )
     }
 
-    fn status_bar(&self) -> impl IntoElement {
+    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let addr = self.backend.listen();
         let values: Vec<u32> = self.traffic.iter().copied().collect();
         let rate: u32 = values.iter().rev().take(5).sum();
@@ -718,6 +831,90 @@ impl CorvidApp {
             .child(h_flex().gap_1().items_center().child(ui::icon(IconName::FolderKanban, 11., theme::FG_FAINT)).child(self.project_name.clone()))
             .child(sep())
             .child(div().text_color(c(theme::FG_FAINT)).child(format!("Corvid {}", corvid_server::VERSION)))
+            .child(sep())
+            .child(
+                h_flex()
+                    .id("bell")
+                    .h_full()
+                    .px_1()
+                    .gap_1()
+                    .items_center()
+                    .cursor_pointer()
+                    .when(self.notices_open, |el| el.bg(c(theme::BG_3)))
+                    .hover(|s| s.bg(c(theme::BG_2)))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_notices(cx)))
+                    .tooltip(ui::tip("Notifications"))
+                    .child(ui::icon(IconName::Bell, 12., if self.unread > 0 { theme::ACCENT } else { theme::FG_DIM }))
+                    .when(self.unread > 0, |el| el.child(div().px(px(4.)).text_color(c(theme::ACCENT_FG)).bg(c(theme::ACCENT)).child(self.unread.to_string()))),
+            )
+    }
+
+    /// The bell's popover: every notification this session, newest first.
+    fn notices_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows: Vec<AnyElement> = self
+            .notices
+            .iter()
+            .rev()
+            .map(|n| {
+                h_flex()
+                    .px_3()
+                    .py(px(6.))
+                    .gap_2()
+                    .items_start()
+                    .border_b_1()
+                    .border_color(c(theme::LINE_SOFT))
+                    .child(div().pt(px(2.)).child(ui::icon(n.icon, 13., n.color)))
+                    .child(div().flex_1().min_w_0().text_sm().text_color(c(theme::FG)).child(n.text.clone()))
+                    .child(div().flex_shrink_0().text_xs().text_color(c(theme::FG_FAINT)).child(n.at.format("%H:%M:%S").to_string()))
+                    .into_any_element()
+            })
+            .collect();
+        let empty = rows.is_empty();
+        div()
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.notices_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                v_flex()
+                    .absolute()
+                    .right(px(8.))
+                    .bottom(px(30.))
+                    .w(px(420.))
+                    .max_h(px(480.))
+                    .bg(c(theme::BG_1))
+                    .border_1()
+                    .border_color(c(theme::LINE))
+                    .border_t_2()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        ui::section_with(
+                            "Notifications",
+                            h_flex().gap_1().child(
+                                Button::new("notices-clear")
+                                    .label("Clear")
+                                    .small()
+                                    .ghost()
+                                    .disabled(empty)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.notices.clear();
+                                        this.toasts.clear();
+                                        cx.notify();
+                                    })),
+                            ),
+                        ),
+                    )
+                    .child(if empty {
+                        div().p_4().child(ui::caption("Nothing yet. Messages and errors from this session show up here.")).into_any_element()
+                    } else {
+                        div().id("notices-list").flex_1().min_h_0().overflow_y_scroll().children(rows).into_any_element()
+                    }),
+            )
     }
 
     fn content(&self) -> AnyElement {
@@ -751,33 +948,38 @@ impl CorvidApp {
         }
     }
 
-    /// Route the right-clicked history request to another page or the clipboard.
-    fn send_to(&mut self, dest: SendDest, cx: &mut Context<Self>) {
-        let Some(id) = self.history.read(cx).context_target(cx) else { return };
-        if matches!(dest, SendDest::Replay) {
-            self.replay_request(id, cx);
-            return;
+    /// Route history request `id` to another page or the clipboard. Every
+    /// "send to" in the app ends here: menus dispatch [`SendRequest`], the
+    /// keyboard shortcuts go through `send_selected`.
+    fn send_request(&mut self, id: i64, dest: SendDest, window: &mut Window, cx: &mut Context<Self>) {
+        match dest {
+            SendDest::Replay => self.replay_request(id, cx),
+            SendDest::AnalyzeAi => {
+                self.page = Page::Assistant;
+                self.assistant.update(cx, |a, cx| a.analyze_request_id(id, window, cx));
+                cx.notify();
+            }
+            _ => self.send_raw(id, dest, cx),
         }
-        self.send_raw(id, dest, cx);
     }
 
     /// Clone a history request into a new Replay session and show it.
     fn replay_request(&mut self, id: i64, cx: &mut Context<Self>) {
-        {
-            let svc = self.backend.service();
-            let fut = self.backend.call(async move {
-                svc.create_replay_session(corvid_service::replay::RequestSource::History(id), None, None).await.map_err(|e| e.to_string())
-            });
-            cx.spawn(async move |this, cx| {
-                if let Ok(Ok(_)) = fut.await {
-                    let _ = this.update(cx, |this, cx| {
-                        this.page = Page::Replay;
-                        this.toast(format!("Request {id} sent to Replay"), IconName::Repeat, theme::OK, cx);
-                    });
+        let svc = self.backend.service();
+        let fut = self.backend.call(async move {
+            svc.create_replay_session(corvid_service::replay::RequestSource::History(id), None, None).await.map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let r = fut.await.and_then(|r| r);
+            let _ = this.update(cx, |this, cx| match r {
+                Ok(_) => {
+                    this.page = Page::Replay;
+                    this.toast(format!("Request {id} sent to Replay"), IconName::Repeat, theme::OK, cx);
                 }
-            })
-            .detach();
-        }
+                Err(e) => this.toast(format!("Could not send request {id} to Replay: {e}"), IconName::TriangleAlert, theme::ERR, cx),
+            });
+        })
+        .detach();
     }
 
     /// Route a request's raw bytes to Comparer/Decoder or the clipboard.
@@ -796,11 +998,21 @@ impl CorvidApp {
             Some((r.host, r.port as u16, r.is_tls, raw))
         });
         cx.spawn(async move |this, cx| {
-            let Some((host, port, tls, raw)) = fut.await.ok().flatten() else { return };
+            let Some((host, port, tls, raw)) = fut.await.ok().flatten() else {
+                let _ = this.update(cx, |this, cx| {
+                    let msg = if matches!(dest, SendDest::ComparerResponse) {
+                        format!("Request {id} has no response to compare")
+                    } else {
+                        format!("Request {id} could not be loaded")
+                    };
+                    this.toast(msg, IconName::Info, theme::WARN, cx);
+                });
+                return;
+            };
             let _ = this.update(cx, |this, cx| {
                 let text = String::from_utf8_lossy(&raw).to_string();
                 match dest {
-                    SendDest::Replay => {}
+                    SendDest::Replay | SendDest::AnalyzeAi => {}
                     SendDest::Automate => {
                         let connection = corvid_service::model::Connection { host, port, is_tls: tls, sni: None };
                         this.automate.update(cx, |a, cx| a.new_from_request(raw, connection, cx));
@@ -830,14 +1042,6 @@ impl CorvidApp {
             });
         })
         .detach();
-    }
-
-    /// Send the right-clicked history request to the AI Assistant and analyze it.
-    fn analyze_with_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.history.read(cx).context_target(cx) else { return };
-        self.page = Page::Assistant;
-        self.assistant.update(cx, |a, cx| a.analyze_request_id(id, window, cx));
-        cx.notify();
     }
 
     fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -872,6 +1076,11 @@ impl CorvidApp {
             CommandItem::new().label("Send selected request to Replay").icon(ui::icon(IconName::Repeat, 14., theme::FG_DIM)).action(Box::new(SendSelectedToReplay)),
             CommandItem::new().label("Send selected request to Automate").icon(ui::icon(IconName::Zap, 14., theme::FG_DIM)).action(Box::new(SendSelectedToAutomate)),
             CommandItem::new().label("Copy selected request as cURL").icon(ui::icon(IconName::Copy, 14., theme::FG_DIM)).action(Box::new(CopySelectedCurl)),
+            CommandItem::new()
+                .label(if theme::mode() == theme::Mode::Dark { "Switch to light theme" } else { "Switch to dark theme" })
+                .icon(ui::icon(if theme::mode() == theme::Mode::Dark { IconName::Sun } else { IconName::Moon }, 14., theme::FG_DIM))
+                .action(Box::new(ToggleTheme)),
+            CommandItem::new().label("Show notifications").icon(ui::icon(IconName::Bell, 14., theme::FG_DIM)).action(Box::new(ToggleNotifications)),
             CommandItem::new().label("Keyboard shortcuts").icon(ui::icon(IconName::Keyboard, 14., theme::FG_DIM)).action(Box::new(ShowShortcuts)),
         ];
         let view = cx.entity();
@@ -884,7 +1093,7 @@ impl CorvidApp {
             .flex_col()
             .items_center()
             .pt(px(110.))
-            .bg(hsla(0., 0., 0., 0.6))
+            .bg(theme::scrim())
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
             .child(
                 v_flex()
@@ -943,7 +1152,7 @@ impl CorvidApp {
             .flex()
             .items_center()
             .justify_center()
-            .bg(hsla(0., 0., 0., 0.6))
+            .bg(theme::scrim())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -983,20 +1192,26 @@ impl CorvidApp {
             )
     }
 
-    fn toasts(&self) -> impl IntoElement {
+    fn toasts(&self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex().absolute().right(px(16.)).bottom(px(40.)).gap_2().items_end().children(self.toasts.iter().map(|t| {
+            let id = t.id;
             h_flex()
-                .max_w(px(420.))
-                .px_3()
-                .py_2()
+                .max_w(px(440.))
+                .pl_3()
+                .pr_1()
+                .py(px(6.))
                 .gap_2()
                 .items_center()
                 .bg(c(theme::BG_2))
                 .border_1()
-                .border_color(c(theme::LINE))
+                .border_color(if t.sticky { ca(t.color, 0.6) } else { c(theme::LINE) })
                 .border_l_2()
                 .child(ui::icon(t.icon, 14., t.color))
-                .child(div().text_sm().text_color(c(theme::FG)).child(t.text.clone()))
+                .child(div().flex_1().min_w_0().text_sm().text_color(c(theme::FG)).child(t.text.clone()))
+                .child(
+                    ui::icon_button(("toast-x", id as usize), IconName::X, "Dismiss", Some("Esc"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.dismiss_toast(id, cx))),
+                )
         }))
     }
 }
@@ -1014,14 +1229,23 @@ fn compact(n: i64) -> String {
 
 impl Render for CorvidApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.page != self.saved_page {
+            self.saved_page = self.page;
+            let key = format!("{:?}", self.page);
+            ui_state::update(cx, |s| s.last_page = Some(key));
+        }
         div()
             .track_focus(&self.focus_handle)
             .key_context("corvid")
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| this.toggle_palette(window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.sidebar_collapsed = !this.sidebar_collapsed;
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
+            .on_action(cx.listener(|this, _: &SelectNext, window, cx| this.select_step(1, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrev, window, cx| this.select_step(-1, window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleNotifications, _, cx| this.toggle_notices(cx)))
+            .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| this.toggle_theme(cx)))
+            .on_action(cx.listener(|this, a: &SendRequest, window, cx| this.send_request(a.id, a.dest, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleIntercept, _, cx| this.toggle_intercept(cx)))
             .on_action(cx.listener(|this, _: &ShowShortcuts, _, cx| {
                 this.shortcuts_open = !this.shortcuts_open;
@@ -1036,21 +1260,13 @@ impl Render for CorvidApp {
             .on_action(cx.listener(|this, _: &GoFav7, _, cx| this.go(FAVOURITES[6], cx)))
             .on_action(cx.listener(|this, _: &GoFav8, _, cx| this.go(FAVOURITES[7], cx)))
             .on_action(cx.listener(|this, _: &GoFav9, _, cx| this.go(FAVOURITES[8], cx)))
-            .on_action(cx.listener(|this, _: &SendToReplay, _, cx| this.send_to(SendDest::Replay, cx)))
-            .on_action(cx.listener(|this, _: &SendToAutomate, _, cx| this.send_to(SendDest::Automate, cx)))
             .on_action(cx.listener(|this, _: &NextPage, _, cx| this.cycle_page(true, cx)))
             .on_action(cx.listener(|this, _: &PrevPage, _, cx| this.cycle_page(false, cx)))
-            .on_action(cx.listener(|this, _: &SendSelectedToReplay, _, cx| this.send_selected(SendDest::Replay, cx)))
-            .on_action(cx.listener(|this, _: &SendSelectedToAutomate, _, cx| this.send_selected(SendDest::Automate, cx)))
-            .on_action(cx.listener(|this, _: &SendSelectedToComparer, _, cx| this.send_selected(SendDest::Comparer, cx)))
-            .on_action(cx.listener(|this, _: &SendSelectedToDecoder, _, cx| this.send_selected(SendDest::Decoder, cx)))
-            .on_action(cx.listener(|this, _: &CopySelectedCurl, _, cx| this.send_selected(SendDest::CopyCurl, cx)))
-            .on_action(cx.listener(|this, _: &SendToComparer, _, cx| this.send_to(SendDest::Comparer, cx)))
-            .on_action(cx.listener(|this, _: &SendResponseToComparer, _, cx| this.send_to(SendDest::ComparerResponse, cx)))
-            .on_action(cx.listener(|this, _: &SendToDecoder, _, cx| this.send_to(SendDest::Decoder, cx)))
-            .on_action(cx.listener(|this, _: &AnalyzeWithAi, window, cx| this.analyze_with_ai(window, cx)))
-            .on_action(cx.listener(|this, _: &CopyAsCurl, _, cx| this.send_to(SendDest::CopyCurl, cx)))
-            .on_action(cx.listener(|this, _: &CopyRaw, _, cx| this.send_to(SendDest::CopyRaw, cx)))
+            .on_action(cx.listener(|this, _: &SendSelectedToReplay, window, cx| this.send_selected(SendDest::Replay, window, cx)))
+            .on_action(cx.listener(|this, _: &SendSelectedToAutomate, window, cx| this.send_selected(SendDest::Automate, window, cx)))
+            .on_action(cx.listener(|this, _: &SendSelectedToComparer, window, cx| this.send_selected(SendDest::Comparer, window, cx)))
+            .on_action(cx.listener(|this, _: &SendSelectedToDecoder, window, cx| this.send_selected(SendDest::Decoder, window, cx)))
+            .on_action(cx.listener(|this, _: &CopySelectedCurl, window, cx| this.send_selected(SendDest::CopyCurl, window, cx)))
             .size_full()
             .relative()
             .child(
@@ -1066,10 +1282,11 @@ impl Render for CorvidApp {
                             .min_w_0()
                             .child(self.top_bar(cx))
                             .child(div().flex_1().min_h_0().child(self.content()))
-                            .child(self.status_bar()),
+                            .child(self.status_bar(cx)),
                     ),
             )
-            .child(self.toasts())
+            .child(self.toasts(cx))
+            .when(self.notices_open, |el| el.child(self.notices_overlay(cx)))
             .when(self.shortcuts_open, |el| el.child(self.shortcuts_overlay(cx)))
             .when(self.palette_open, |el| el.child(self.palette_overlay(cx)))
     }

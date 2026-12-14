@@ -7,7 +7,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
+use gpui_kit::component::table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -18,6 +18,7 @@ use crate::backend::BackendHandle;
 use crate::pages::detail::MessageDetail;
 use crate::theme::{self, c};
 use crate::ui;
+use crate::ui_state::{self, ColumnLayout};
 use gpui_kit::assets::IconName;
 
 const PAGE: i64 = 2000;
@@ -35,42 +36,82 @@ const QUICK_FILTERS: [(&str, &str); 9] = [
     ("Plain HTTP", "req.tls.eq:false"),
 ];
 
-// Right-click row actions. Handled by `CorvidApp` at the window root, which owns every
-// page and the backend; the target row is whatever the menu was opened on.
-actions!(corvid_history, [SendToReplay, SendToAutomate, SendToComparer, SendResponseToComparer, SendToDecoder, AnalyzeWithAi, CopyAsCurl, CopyRaw]);
-
 fn presets(_: &str) -> Option<String> {
     None
 }
 
+/// Every History column: key, title, default width. Keys are what the saved
+/// layout refers to.
+const COLUMNS: [(&str, &str, f32); 11] = [
+    ("id", "ID", 64.),
+    ("host", "Host", 180.),
+    ("method", "Method", 76.),
+    ("path", "Path", 320.),
+    ("query", "Query", 140.),
+    ("status", "Status", 70.),
+    ("length", "Length", 84.),
+    ("rtt", "RTT", 76.),
+    ("ext", "Ext", 56.),
+    ("source", "Source", 100.),
+    ("created", "Created", 140.),
+];
+
 pub struct HistoryDelegate {
-    /// Newest first.
+    /// Newest first, unless a column sort is active.
     pub rows: Vec<RequestRow>,
+    /// Columns in display order (the user can drag them around).
     columns: Vec<Column>,
-    /// Request id of the row the context menu was last opened on.
-    menu_row: Option<i64>,
+    /// Active sort: column key and direction.
+    sort: Option<(&'static str, ColumnSort)>,
 }
 
 impl HistoryDelegate {
-    fn new() -> Self {
-        let col = |k: &'static str, n: &'static str, w: f32| Column::new(k, n).width(px(w));
-        HistoryDelegate {
-            rows: Vec::new(),
-            menu_row: None,
-            columns: vec![
-                col("id", "ID", 64.),
-                col("host", "Host", 180.),
-                col("method", "Method", 76.),
-                col("path", "Path", 320.),
-                col("query", "Query", 140.),
-                col("status", "Status", 70.),
-                col("length", "Length", 84.),
-                col("rtt", "RTT", 76.),
-                col("ext", "Ext", 56.),
-                col("source", "Source", 100.),
-                col("created", "Created", 140.),
-            ],
+    /// Columns in the saved order and widths; unknown keys are dropped and
+    /// columns missing from the saved layout are appended.
+    fn new(saved: &[ColumnLayout]) -> Self {
+        let make = |key: &str, width: Option<f32>| {
+            COLUMNS.iter().find(|(k, _, _)| *k == key).map(|&(k, n, w)| Column::new(k, n).width(px(width.unwrap_or(w).clamp(32., 1200.))).sortable())
+        };
+        let mut columns: Vec<Column> = saved.iter().filter_map(|c| make(&c.key, Some(c.width))).collect();
+        for (k, _, _) in COLUMNS {
+            if !columns.iter().any(|c| c.key.as_ref() == k) {
+                columns.extend(make(k, None));
+            }
         }
+        HistoryDelegate { rows: Vec::new(), columns, sort: None }
+    }
+
+    fn layout(&self) -> Vec<ColumnLayout> {
+        self.columns.iter().map(|c| ColumnLayout { key: c.key.to_string(), width: f32::from(c.width) }).collect()
+    }
+
+    /// Re-apply the active sort (after a reload or a live insert).
+    fn sort_rows(&mut self) {
+        let Some((key, dir)) = self.sort else { return };
+        let len = |r: &RequestRow| r.response.as_ref().map(|s| s.length).unwrap_or(-1);
+        let code = |r: &RequestRow| r.response.as_ref().map(|s| s.status_code).unwrap_or(-1);
+        let rtt = |r: &RequestRow| r.response.as_ref().map(|s| s.roundtrip_time).unwrap_or(-1);
+        self.rows.sort_by(|a, b| {
+            let ord = match key {
+                "host" => a.host.cmp(&b.host),
+                "method" => a.method.cmp(&b.method),
+                "path" => a.path.cmp(&b.path),
+                "query" => a.query.cmp(&b.query),
+                "status" => code(a).cmp(&code(b)),
+                "length" => len(a).cmp(&len(b)),
+                "rtt" => rtt(a).cmp(&rtt(b)),
+                "ext" => a.file_extension.cmp(&b.file_extension),
+                "source" => a.source.cmp(&b.source),
+                "created" => a.created_at.cmp(&b.created_at),
+                _ => a.id.cmp(&b.id),
+            };
+            let ord = ord.then(a.id.cmp(&b.id));
+            if dir == ColumnSort::Descending {
+                ord.reverse()
+            } else {
+                ord
+            }
+        });
     }
 }
 
@@ -95,11 +136,44 @@ impl TableDelegate for HistoryDelegate {
     fn rows_count(&self, _: &App) -> usize {
         self.rows.len()
     }
+    /// Reflects the live widths and sort, because `TableState::refresh` (run on
+    /// every live update) rebuilds the header from here.
     fn column(&self, col_ix: usize, _: &App) -> Column {
-        self.columns[col_ix].clone()
+        let mut col = self.columns[col_ix].clone();
+        if let Some((key, dir)) = self.sort {
+            if col.key.as_ref() == key {
+                col.sort = Some(dir);
+            }
+        }
+        col
     }
+    fn move_column(&mut self, col_ix: usize, to_ix: usize, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        if col_ix < self.columns.len() && to_ix < self.columns.len() {
+            let col = self.columns.remove(col_ix);
+            self.columns.insert(to_ix, col);
+        }
+    }
+
+    fn perform_sort(&mut self, col_ix: usize, sort: ColumnSort, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        let key = self.columns.get(col_ix).and_then(|c| COLUMNS.iter().find(|(k, _, _)| *k == c.key.as_ref())).map(|(k, _, _)| *k);
+        match (key, sort) {
+            (Some(k), ColumnSort::Ascending | ColumnSort::Descending) => {
+                self.sort = Some((k, sort));
+                self.sort_rows();
+            }
+            _ => {
+                // Back to the default: newest first.
+                self.sort = None;
+                self.rows.sort_by_key(|r| std::cmp::Reverse(r.id));
+            }
+        }
+    }
+
     fn render_td(&mut self, row_ix: usize, col_ix: usize, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
         let Some(r) = self.rows.get(row_ix) else { return div() };
+        // Map the display column to its key so moved columns keep their content.
+        let key = self.columns.get(col_ix).map(|c| c.key.clone()).unwrap_or_default();
+        let col_ix = COLUMNS.iter().position(|(k, _, _)| *k == key.as_ref()).unwrap_or(usize::MAX);
         let code = r.response.as_ref().map(|s| s.status_code);
         let cell = |text: String| div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(text);
         let dim = |text: String| cell(text).text_color(c(theme::FG_DIM));
@@ -153,17 +227,10 @@ impl TableDelegate for HistoryDelegate {
     }
 
     fn context_menu(&mut self, row_ix: usize, menu: PopupMenu, _: &mut Window, _: &mut Context<TableState<Self>>) -> PopupMenu {
-        self.menu_row = self.rows.get(row_ix).map(|r| r.id);
-        menu.menu("Send to Replay   Ctrl+R", Box::new(SendToReplay))
-            .menu("Send to Automate   Ctrl+M", Box::new(SendToAutomate))
-            .menu("Send request to Comparer   Ctrl+Shift+C", Box::new(SendToComparer))
-            .menu("Send response to Comparer", Box::new(SendResponseToComparer))
-            .menu("Send to Decoder   Ctrl+Shift+D", Box::new(SendToDecoder))
-            .separator()
-            .menu("Analyze with AI", Box::new(AnalyzeWithAi))
-            .separator()
-            .menu("Copy as cURL   Ctrl+Shift+X", Box::new(CopyAsCurl))
-            .menu("Copy raw", Box::new(CopyRaw))
+        match self.rows.get(row_ix) {
+            Some(r) => ui::request_menu(menu, r.id),
+            None => menu,
+        }
     }
 }
 
@@ -190,9 +257,18 @@ impl HistoryPage {
         self.selected.as_ref().map(|r| r.id)
     }
 
+    /// The HTTPQL filter box, for `/`.
+    pub fn search_input(&self) -> Entity<InputState> {
+        self.filter.clone()
+    }
+
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let saved = ui_state::get(cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("HTTPQL filter, e.g. req.host.cont:\"api\" AND resp.code.gte:400"));
-        let table = cx.new(|cx| TableState::new(HistoryDelegate::new(), window, cx).col_movable(true).col_resizable(true));
+        if !saved.history_filter.is_empty() {
+            filter.update(cx, |s, cx| s.set_value(saved.history_filter.clone(), window, cx));
+        }
+        let table = cx.new(|cx| TableState::new(HistoryDelegate::new(&saved.history_columns), window, cx).col_movable(true).col_resizable(true).sortable(true));
         let req_detail = cx.new(|cx| MessageDetail::new(true, window, cx));
         let resp_detail = cx.new(|cx| MessageDetail::new(false, window, cx));
         let note = cx.new(|cx| InputState::new(window, cx).placeholder("Add a note for this request…"));
@@ -203,15 +279,33 @@ impl HistoryPage {
                 let cleared = matches!(ev, InputEvent::Change) && value.trim().is_empty() && !this.applied.is_empty();
                 if matches!(ev, InputEvent::PressEnter { .. }) || cleared {
                     this.applied = value;
+                    this.remember_filter(cx);
                     this.reload(cx);
                 }
             }),
             cx.subscribe_in(&table, window, |this, table, ev: &TableEvent, _, cx| {
-                if let TableEvent::SelectRow(ix) = ev {
-                    let row = table.read(cx).delegate().rows.get(*ix).cloned();
-                    if let Some(row) = row {
-                        this.show(row, cx);
+                match ev {
+                    TableEvent::SelectRow(ix) => {
+                        let row = table.read(cx).delegate().rows.get(*ix).cloned();
+                        if let Some(row) = row {
+                            this.show(row, cx);
+                        }
                     }
+                    TableEvent::ColumnWidthsChanged(widths) => {
+                        let widths = widths.clone();
+                        table.update(cx, |t, _| {
+                            for (c, w) in t.delegate_mut().columns.iter_mut().zip(&widths) {
+                                c.width = *w;
+                            }
+                        });
+                        let layout = table.read(cx).delegate().layout();
+                        ui_state::update(cx, |s| s.history_columns = layout);
+                    }
+                    TableEvent::MoveColumn(..) => {
+                        let layout = table.read(cx).delegate().layout();
+                        ui_state::update(cx, |s| s.history_columns = layout);
+                    }
+                    _ => {}
                 }
             }),
         ];
@@ -222,7 +316,7 @@ impl HistoryPage {
             table,
             req_detail,
             resp_detail,
-            applied: String::new(),
+            applied: saved.history_filter.clone(),
             error: None,
             count: 0,
             selected: None,
@@ -236,9 +330,9 @@ impl HistoryPage {
         this
     }
 
-    /// The request id the row context menu was opened on, for `CorvidApp`'s send-to handlers.
-    pub fn context_target(&self, cx: &App) -> Option<i64> {
-        self.table.read(cx).delegate().menu_row
+    fn remember_filter(&self, cx: &mut Context<Self>) {
+        let q = self.applied.clone();
+        ui_state::update(cx, |s| s.history_filter = q);
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -262,7 +356,9 @@ impl HistoryPage {
                         let mut rows: Vec<RequestRow> = page.items.into_iter().map(|(_, r)| r).collect();
                         rows.reverse();
                         this.table.update(cx, |t, cx| {
-                            t.delegate_mut().rows = rows;
+                            let d = t.delegate_mut();
+                            d.rows = rows;
+                            d.sort_rows();
                             t.refresh(cx);
                         });
                     }
@@ -306,14 +402,15 @@ impl HistoryPage {
                 let alive = this.update(cx, |this, cx| {
                     let mut new_row = false;
                     this.table.update(cx, |t, cx| {
-                        let rows = &mut t.delegate_mut().rows;
-                        match rows.iter_mut().find(|r| r.id == row.id) {
+                        let d = t.delegate_mut();
+                        match d.rows.iter_mut().find(|r| r.id == row.id) {
                             Some(existing) => *existing = row.clone(),
                             None => {
-                                rows.insert(0, row.clone());
+                                d.rows.insert(0, row.clone());
                                 new_row = true;
                             }
                         }
+                        d.sort_rows();
                         t.refresh(cx);
                     });
                     if new_row && is_new {
@@ -336,6 +433,7 @@ impl HistoryPage {
     fn apply_filter(&mut self, q: String, window: &mut Window, cx: &mut Context<Self>) {
         self.filter.update(cx, |s, cx| s.set_value(q.clone(), window, cx));
         self.applied = q;
+        self.remember_filter(cx);
         self.reload(cx);
     }
 
@@ -490,14 +588,7 @@ impl Render for HistoryPage {
                         ),
                     )
                     .child(ui::tag(format!("{} requests", self.count), c(theme::FG_DIM)))
-                    .child(
-                        Button::new("hist-refresh")
-                            .icon(IconName::RefreshCw)
-                            .ghost()
-                            .small()
-                            .tooltip("Reload")
-                            .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
-                    ),
+                    .child(ui::icon_button("hist-refresh", IconName::RefreshCw, "Reload", None).on_click(cx.listener(|this, _, _, cx| this.reload(cx)))),
             )
             .child(
                 h_flex()
@@ -509,7 +600,7 @@ impl Render for HistoryPage {
                     .child(ui::icon(IconName::ListFilter, 12., theme::FG_FAINT))
                     .children(chips)
                     .child(div().flex_1())
-                    .child(ui::caption("Enter applies · right-click a row for actions")),
+                    .child(ui::caption("/ focuses the filter · Enter applies · click a header to sort · right-click a row for actions")),
             );
 
         let table = div().size_full().child(DataTable::new(&self.table).stripe(false).bordered(false));
@@ -521,7 +612,15 @@ impl Render for HistoryPage {
             .child(
                 div().flex_1().min_h_0().child(
                     v_resizable("history-split")
-                        .child(resizable_panel().size(px(460.)).child(table))
+                        .on_resize(|state, _, cx| {
+                            if let Some(h) = state.read(cx).sizes().first().copied() {
+                                let h = f32::from(h).round();
+                                ui_state::update(cx, |s| {
+                                    s.splits.insert("history-split".into(), h);
+                                });
+                            }
+                        })
+                        .child(resizable_panel().size(px(ui_state::split(cx, "history-split", 460.))).child(table))
                         .when(self.selected.is_some(), |g| g.child(resizable_panel().child(self.detail(cx)))),
                 ),
             )

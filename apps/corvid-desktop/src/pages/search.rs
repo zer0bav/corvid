@@ -1,6 +1,7 @@
 //! Search: raw full-text search across request and response bytes.
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -31,6 +32,11 @@ pub struct SearchPage {
 
 impl SearchPage {
     /// History request id of the selected result, for the root's keyboard shortcuts.
+    /// The search box, for `/`.
+    pub fn search_input(&self) -> Entity<InputState> {
+        self.query.clone()
+    }
+
     pub fn selected_id(&self) -> Option<i64> {
         self.selected
     }
@@ -132,10 +138,13 @@ impl SearchPage {
                 .items_center()
                 .cursor_pointer()
                 .border_b_1()
-                .border_color(c(theme::LINE))
-                .when(active, |e| e.bg(c(theme::SEL)))
+                .id(("search-row", id as usize))
+                .border_color(c(theme::LINE_SOFT))
+                .when(active, |e| e.bg(theme::selection()))
+                .when(!active, |e| e.hover(|s| s.bg(c(theme::BG_2))))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.show(row.clone(), cx)))
-                .child(div().w(px(52.)).text_xs().text_color(c(theme::FG_DIM)).child(r.method.clone()))
+                .context_menu(move |menu, _, _| ui::request_menu(menu, id))
+                .child(ui::method_badge(&r.method).w(px(52.)))
                 .child(div().flex_1().overflow_hidden().text_ellipsis().whitespace_nowrap().child(format!("{}{}", r.host, r.path)))
                 .child(div().w(px(44.)).text_xs().text_color(status_color(code)).child(code.map(|c| c.to_string()).unwrap_or_default()))
         });
@@ -149,7 +158,7 @@ impl Render for SearchPage {
             .size_full()
             .child(
                 ui::toolbar()
-                    .child(div().flex_1().child(Input::new(&self.query)))
+                    .child(div().flex_1().child(Input::new(&self.query).prefix(ui::icon(IconName::Search, 13., theme::FG_FAINT)).cleanable(true)))
                     .when(self.searched, |el| el.child(div().text_color(c(theme::FG_DIM)).child(format!("{} matches", self.rows.len())))),
             )
             .child(ui::error_banner(&self.error))
