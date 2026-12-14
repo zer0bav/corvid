@@ -130,7 +130,7 @@ impl Service {
             .await?;
         let _ = self.proxy.events().send(Event::RequestCreated { project_id: project.id.clone(), request_id });
 
-        let mut up = Upstream::new(target.clone());
+        let mut up = Upstream::with_route(target.clone(), self.proxy.upstream_proxy());
         up.sni = conn.sni.clone();
         let started = Instant::now();
         let res = up.send(&method, &raw).await;
@@ -218,13 +218,7 @@ impl Service {
             RequestSource::Empty => (default_request("example.com"), Connection { host: "example.com".into(), port: 443, is_tls: true, sni: None }, None),
         };
         let n = p.docs::<ReplaySession>().await?.len() + 1;
-        let name = match http::parse_head(&raw) {
-            Some(h) => {
-                let path = h.target().split('?').next().unwrap_or("/");
-                format!("{} {}", h.method(), if path.len() > 40 { &path[..40] } else { path })
-            }
-            None => format!("Session {n}"),
-        };
+        let name = session_name(&raw, n);
         let mut session = p.insert_doc(&ReplaySession { name, collection_id, active_entry: None, settings: settings.unwrap_or_default() }).await?;
         let entry = p
             .insert_doc(&ReplayEntry {
@@ -359,5 +353,27 @@ impl Service {
         self.emit(ServiceEvent::ReplayEntryCreated { session_id, entry_id: entry.id });
         self.emit(ServiceEvent::ReplayChanged);
         Ok(entry)
+    }
+}
+
+/// Default session name: method and path, the path cut to 40 characters.
+fn session_name(raw: &[u8], n: usize) -> String {
+    match http::parse_head(raw) {
+        Some(h) => {
+            let path = h.target().split('?').next().unwrap_or("/");
+            format!("{} {}", h.method(), path.chars().take(40).collect::<String>())
+        }
+        None => format!("Session {n}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn session_name_cuts_multibyte_paths() {
+        let path = "/".to_string() + &"\u{e9}".repeat(60);
+        let raw = format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n");
+        let name = super::session_name(raw.as_bytes(), 1);
+        assert_eq!(name.chars().count(), "GET ".len() + 40);
     }
 }
