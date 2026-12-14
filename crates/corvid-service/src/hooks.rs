@@ -152,8 +152,14 @@ impl Service {
     }
 
     pub(crate) async fn hold(&self, p: Pending) -> Decision {
-        let (_, rx) = self.intercept.push(p);
+        let (id, rx) = self.intercept.push(p);
         self.emit(ServiceEvent::InterceptQueueChanged);
+        // Intercept may have been paused between our check and the push, after its
+        // `forward_all`: re-check so the message is not held forever.
+        if !self.snapshot().await.is_ok_and(|s| s.intercept_running) {
+            self.intercept.resolve(id, Decision::Forward(None));
+            self.emit(ServiceEvent::InterceptQueueChanged);
+        }
         let d = rx.await.unwrap_or(Decision::Forward(None));
         self.intercept.prune();
         d

@@ -16,6 +16,20 @@ use crate::state::state;
 #[derive(Clone, Copy)]
 pub struct Authed(pub bool);
 
+/// Address of the connected client, when known. Inserted per request.
+#[derive(Clone, Copy, Debug)]
+pub struct ClientPeer(pub Option<std::net::SocketAddr>);
+
+/// The bearer token the request carried, if any. Inserted per request.
+#[derive(Clone, Debug, Default)]
+pub struct RequestToken(pub Option<String>);
+
+/// Guest tokens are only handed to clients on this machine: anyone who can reach a
+/// non-loopback listener must already hold a token.
+fn guest_login_allowed(peer: Option<&ClientPeer>) -> bool {
+    peer.and_then(|p| p.0).is_some_and(|a| a.ip().to_canonical().is_loopback())
+}
+
 const PUBLIC_FIELDS: &[&str] = &["loginAsGuest", "refreshAuthenticationToken", "startAuthenticationFlow", "__schema", "__type", "__typename"];
 
 pub struct AuthGuard;
@@ -104,7 +118,15 @@ pub struct AuthMutation;
 #[Object]
 impl AuthMutation {
     async fn login_as_guest(&self, ctx: &Context<'_>) -> Result<GuestAuthenticationPayload> {
-        let t = state(ctx).workspace.issue_token("guest").await.map_err(crate::state::db)?;
+        if !guest_login_allowed(ctx.data_opt::<ClientPeer>()) {
+            return Ok(GuestAuthenticationPayload { token: None, error: Some(GuestAuthenticationError::OtherUserError(other("GUEST_LOGIN_LOOPBACK_ONLY"))) });
+        }
+        let ws = &state(ctx).workspace;
+        let t = ws.issue_token("guest").await.map_err(crate::state::db)?;
+        // Keep the token table bounded: expired and surplus old tokens are dropped.
+        if let Err(e) = ws.purge_tokens(corvid_store::Workspace::MAX_STORED_TOKENS).await {
+            tracing::warn!(error = %e, "failed to purge old tokens");
+        }
         Ok(GuestAuthenticationPayload { token: Some(t.into()), error: None })
     }
 
@@ -127,8 +149,12 @@ impl AuthMutation {
         StartAuthenticationFlowPayload { request: None, error: Some(StartAuthenticationFlowError::OtherUserError(other("UNSUPPORTED"))) }
     }
 
-    async fn logout(&self) -> bool {
-        true
+    /// Revoke the token this request was made with.
+    async fn logout(&self, ctx: &Context<'_>) -> Result<bool> {
+        if let Some(RequestToken(Some(t))) = ctx.data_opt::<RequestToken>() {
+            state(ctx).workspace.revoke_token(t).await.map_err(crate::state::db)?;
+        }
+        Ok(true)
     }
 }
 
@@ -151,5 +177,21 @@ impl AuthSubscription {
         _request_id: async_graphql::ID,
     ) -> impl futures::Stream<Item = CreatedAuthenticationTokenPayload> {
         futures::stream::pending()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guest_login_is_loopback_only() {
+        let p = |a: &str| ClientPeer(Some(a.parse().unwrap()));
+        assert!(guest_login_allowed(Some(&p("127.0.0.1:5000"))));
+        assert!(guest_login_allowed(Some(&p("[::1]:5000"))));
+        assert!(guest_login_allowed(Some(&p("[::ffff:127.0.0.1]:5000"))));
+        assert!(!guest_login_allowed(Some(&p("192.168.1.10:5000"))));
+        assert!(!guest_login_allowed(Some(&ClientPeer(None))));
+        assert!(!guest_login_allowed(None));
     }
 }

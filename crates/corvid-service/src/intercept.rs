@@ -139,11 +139,13 @@ impl Service {
 
     pub async fn set_intercept_running(&self, running: bool) -> Result<()> {
         self.project().await?.kv_set(STATUS, Some(if running { "RUNNING" } else { "PAUSED" })).await?;
+        // Invalidate before releasing the queue: a message being held concurrently
+        // re-checks the (fresh) status after queuing and releases itself if paused.
+        self.invalidate();
         if !running {
             self.intercept.forward_all();
             self.emit(ServiceEvent::InterceptQueueChanged);
         }
-        self.invalidate();
         self.emit(ServiceEvent::InterceptOptionsChanged);
         Ok(())
     }

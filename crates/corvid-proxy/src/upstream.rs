@@ -322,6 +322,18 @@ async fn socks5_connect(mut tcp: TcpStream, t: &Target, route: &ProxyRoute) -> R
     Ok(Box::new(tcp))
 }
 
+/// Errors meaning the peer closed a kept-alive connection before answering.
+fn is_stale_error(e: &Error) -> bool {
+    use std::io::ErrorKind::*;
+    match e {
+        Error::Io(io) => matches!(io.kind(), ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof),
+        Error::Http(m) => m == UPSTREAM_CLOSED,
+        _ => false,
+    }
+}
+
+pub(crate) const UPSTREAM_CLOSED: &str = "upstream closed before responding";
+
 /// An upstream connection kept alive across requests to the same target.
 pub struct Upstream {
     pub target: Target,
@@ -342,33 +354,42 @@ impl Upstream {
         Upstream { target, sni: None, route, conn: None }
     }
 
-    /// Send `raw` and read the response. A reused connection that fails before
-    /// any response byte is retried once on a fresh connection.
+    /// Send `raw` and read the response. A reused (pooled) connection that turns out
+    /// to be stale (the write failed, or the peer closed/reset it before sending a
+    /// single response byte) is retried once on a fresh connection. Timeouts and
+    /// failures after a partial response are never retried: the request may have run.
     pub async fn send(&mut self, method: &str, raw: &[u8]) -> Result<Response> {
         let reused = self.conn.is_some();
         match self.try_send(method, raw).await {
             Ok(r) => Ok(r),
-            Err(e) if reused => {
-                tracing::debug!(error = %e, "reused upstream connection failed; retrying");
+            Err((e, stale)) if reused && stale => {
+                tracing::debug!(error = %e, "stale pooled upstream connection; retrying on a fresh one");
                 self.conn = None;
-                self.try_send(method, raw).await
+                self.try_send(method, raw).await.map_err(|(e, _)| e)
             }
-            Err(e) => Err(e),
+            Err((e, _)) => Err(e),
         }
     }
 
-    async fn try_send(&mut self, method: &str, raw: &[u8]) -> Result<Response> {
+    /// On error, also returns whether the failure looks like a stale connection that
+    /// is safe to retry (nothing was received and no timeout happened).
+    async fn try_send(&mut self, method: &str, raw: &[u8]) -> Result<Response, (Error, bool)> {
         if self.conn.is_none() {
-            self.conn = Some(Conn::new(connect_via(&self.target, self.sni.as_deref(), self.route.as_deref()).await?));
+            let io = connect_via(&self.target, self.sni.as_deref(), self.route.as_deref()).await.map_err(|e| (e, false))?;
+            self.conn = Some(Conn::new(io));
         }
         let conn = self.conn.as_mut().expect("just connected");
-        let res = async {
-            conn.write_all(raw).await?;
-            tokio::time::timeout(RESPONSE_TIMEOUT, conn.read_response(method))
-                .await
-                .map_err(|_| Error::Http("timed out waiting for response".into()))?
-        }
-        .await;
+        let res = match conn.write_all(raw).await {
+            Err(e) => Err((e, true)),
+            Ok(()) => match tokio::time::timeout(RESPONSE_TIMEOUT, conn.read_response(method)).await {
+                Err(_) => Err((Error::Http("timed out waiting for response".into()), false)),
+                Ok(Ok(r)) => Ok(r),
+                Ok(Err(e)) => {
+                    let stale = conn.buf.is_empty() && is_stale_error(&e);
+                    Err((e, stale))
+                }
+            },
+        };
         match &res {
             Ok(r) if r.keep_alive() && r.status != 101 => {}
             _ => {
@@ -475,6 +496,47 @@ mod tests {
         let mut back = [0u8; 4];
         io.read_exact(&mut back).await.unwrap();
         assert_eq!(&back, b"ping");
+    }
+
+    /// Server: answers the first request keep-alive, then on the same connection
+    /// handles the second request with `second`; counts accepted connections.
+    async fn reuse_server(second: &'static [u8]) -> (Target, Arc<std::sync::atomic::AtomicUsize>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c = conns.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut tcp, _) = l.accept().await.unwrap();
+                let n = c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let _ = read_until_crlf2(&mut tcp).await;
+                    tcp.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
+                    if n == 0 {
+                        let _ = read_until_crlf2(&mut tcp).await;
+                        tcp.write_all(second).await.unwrap();
+                    }
+                });
+            }
+        });
+        (Target { host: addr.ip().to_string(), port: addr.port(), tls: false }, conns)
+    }
+
+    #[tokio::test]
+    async fn retries_only_stale_connections() {
+        let req = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+        // Closed without a byte: stale, retried on a fresh connection.
+        let (t, conns) = reuse_server(b"").await;
+        let mut up = Upstream::new(t);
+        up.send("GET", req).await.unwrap();
+        assert_eq!(up.send("GET", req).await.unwrap().status, 200);
+        assert_eq!(conns.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // Partial response then close: the request ran, so it is not resent.
+        let (t, conns) = reuse_server(b"HTTP/1.1 200 OK\r\nContent-Le").await;
+        let mut up = Upstream::new(t);
+        up.send("GET", req).await.unwrap();
+        assert!(up.send("GET", req).await.is_err());
+        assert_eq!(conns.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

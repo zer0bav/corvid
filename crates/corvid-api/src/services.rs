@@ -1045,7 +1045,8 @@ pub struct ConnectionInfoInput {
 
 impl ConnectionInfoInput {
     fn to_model(self) -> model::Connection {
-        model::Connection { host: self.host, port: self.port.0 as u16, is_tls: self.is_tls, sni: self.sni }
+        // `Port` rejects out-of-range values when parsed, so this never falls back.
+        model::Connection { host: self.host, port: u16::try_from(self.port.0).unwrap_or_default(), is_tls: self.is_tls, sni: self.sni }
     }
 }
 

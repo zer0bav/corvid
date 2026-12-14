@@ -118,6 +118,8 @@ pub struct Service {
     pub proxy: Arc<Proxy>,
     events: broadcast::Sender<ServiceEvent>,
     snapshot: RwLock<Option<Arc<Snapshot>>>,
+    /// Bumped by every invalidation, so a rebuild that raced with one is not cached.
+    snapshot_gen: std::sync::atomic::AtomicU64,
     pub intercept: intercept::Queue,
     pub automate: automate::Runner,
     pub tasks: replay::Tasks,
@@ -138,6 +140,7 @@ impl Service {
             proxy: proxy.clone(),
             events,
             snapshot: RwLock::new(None),
+            snapshot_gen: Default::default(),
             intercept: intercept::Queue::default(),
             automate: automate::Runner::default(),
             tasks: replay::Tasks::default(),
@@ -164,7 +167,9 @@ impl Service {
 
     /// Drop the cache (after a change or a project switch).
     pub fn invalidate(&self) {
-        *self.snapshot.write().expect("snapshot lock") = None;
+        let mut g = self.snapshot.write().expect("snapshot lock");
+        self.snapshot_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        *g = None;
     }
 
     pub async fn select_project(&self, id: &str) -> Result<()> {
@@ -183,6 +188,7 @@ impl Service {
                 return Ok(s.clone());
             }
         }
+        let generation = self.snapshot_gen.load(std::sync::atomic::Ordering::SeqCst);
         let presets = project.docs::<FilterPreset>().await?.into_iter().map(|p| (p.data.alias, p.data.clause)).collect();
         let mut tamper: Vec<Stored<TamperRule>> = project.docs::<TamperRule>().await?.into_iter().filter(|r| r.enabled).collect();
         tamper.sort_by_key(|r| (r.rank, r.id));
@@ -196,7 +202,12 @@ impl Service {
             scopes,
             scanner_enabled: project.kv_get("scanner.enabled").await?.as_deref() != Some("false"),
         });
-        *self.snapshot.write().expect("snapshot lock") = Some(snap.clone());
+        // Only cache it if nothing was invalidated while we were reading (across the
+        // awaits above); otherwise a stale rebuild would overwrite a newer invalidate.
+        let mut g = self.snapshot.write().expect("snapshot lock");
+        if self.snapshot_gen.load(std::sync::atomic::Ordering::SeqCst) == generation {
+            *g = Some(snap.clone());
+        }
         Ok(snap)
     }
 

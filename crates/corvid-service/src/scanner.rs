@@ -143,11 +143,17 @@ pub fn spawn(svc: &Arc<Service>) {
             };
             let corvid_proxy::Event::ResponseCreated { request_id, .. } = ev else { continue };
             let Some(svc) = weak.upgrade() else { break };
-            if let Err(e) = svc.scan_request(request_id).await {
-                tracing::debug!(request_id, error = %e, "passive scan failed");
-            }
-            if let Err(e) = svc.run_passive_workflows(request_id).await {
-                tracing::debug!(request_id, error = %e, "passive workflows failed");
+            // A panic on one hostile response must not kill the scanner for good.
+            let item = async {
+                if let Err(e) = svc.scan_request(request_id).await {
+                    tracing::debug!(request_id, error = %e, "passive scan failed");
+                }
+                if let Err(e) = svc.run_passive_workflows(request_id).await {
+                    tracing::debug!(request_id, error = %e, "passive workflows failed");
+                }
+            };
+            if futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(item)).await.is_err() {
+                tracing::error!(request_id, "passive scanner panicked on this request; skipping it");
             }
         }
     });

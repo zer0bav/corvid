@@ -11,6 +11,10 @@ use crate::{Error, Result};
 pub const MAX_HEAD: usize = 64 * 1024;
 pub const MAX_BODY: usize = 512 * 1024 * 1024;
 const MAX_HEADERS: usize = 256;
+/// Longest single trailer line after the last chunk.
+const MAX_TRAILER_LINE: usize = 8 * 1024;
+/// Total bytes of all trailers after the last chunk.
+const MAX_TRAILERS: usize = 64 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct Header {
@@ -57,15 +61,51 @@ fn is_chunked(headers: &[Header]) -> bool {
         .is_some_and(|h| String::from_utf8_lossy(&h.value).rsplit(',').next().is_some_and(|t| t.trim().eq_ignore_ascii_case("chunked")))
 }
 
+fn has_transfer_encoding(headers: &[Header]) -> bool {
+    headers.iter().any(|h| h.name.eq_ignore_ascii_case("transfer-encoding"))
+}
+
+/// The message's Content-Length. Multiple headers (or comma-separated lists) are only
+/// accepted when every value is identical; anything else is a framing error.
 fn content_length(headers: &[Header]) -> Result<Option<usize>> {
-    match header(headers, "content-length") {
-        None => Ok(None),
-        Some(v) => std::str::from_utf8(v)
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .map(Some)
-            .ok_or_else(|| Error::Http("invalid Content-Length".into())),
+    let mut found: Option<usize> = None;
+    for h in headers.iter().filter(|h| h.name.eq_ignore_ascii_case("content-length")) {
+        let s = std::str::from_utf8(&h.value).map_err(|_| Error::Http("invalid Content-Length".into()))?;
+        for part in s.split(',') {
+            let part = part.trim();
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(Error::Http("invalid Content-Length".into()));
+            }
+            let n: usize = part.parse().map_err(|_| Error::Http("invalid Content-Length".into()))?;
+            match found {
+                Some(prev) if prev != n => return Err(Error::Http("conflicting Content-Length headers".into())),
+                _ => found = Some(n),
+            }
+        }
     }
+    Ok(found)
+}
+
+/// How a request body is delimited (RFC 9112 6.3). Ambiguous framing is rejected,
+/// because a proxy that disagrees with the origin about it enables request smuggling.
+fn request_framing(headers: &[Header]) -> Result<Option<Framing>> {
+    let cl = content_length(headers)?;
+    if has_transfer_encoding(headers) {
+        if cl.is_some() {
+            return Err(Error::Http("both Transfer-Encoding and Content-Length present".into()));
+        }
+        if !is_chunked(headers) {
+            return Err(Error::Http("Transfer-Encoding does not end in chunked".into()));
+        }
+        return Ok(Some(Framing::Chunked));
+    }
+    Ok(cl.map(Framing::Length))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Framing {
+    Chunked,
+    Length(usize),
 }
 
 impl Request {
@@ -164,6 +204,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
         }
     }
 
+    /// Buffer `head_len + n` bytes; rejects lengths that overflow or exceed the limits.
+    async fn need_body(&mut self, head_len: usize, n: usize) -> Result<usize> {
+        if n > MAX_BODY {
+            return Err(Error::TooLarge);
+        }
+        let end = head_len.checked_add(n).ok_or(Error::TooLarge)?;
+        self.need(end).await?;
+        Ok(end)
+    }
+
     async fn need(&mut self, n: usize) -> Result<()> {
         if n > MAX_HEAD + MAX_BODY {
             return Err(Error::TooLarge);
@@ -194,14 +244,25 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
             let line = std::str::from_utf8(&self.buf[pos..line_end]).map_err(|_| Error::Http("bad chunk size".into()))?;
             let size_s = line.split(';').next().unwrap_or("").trim();
             let size = usize::from_str_radix(size_s, 16).map_err(|_| Error::Http(format!("bad chunk size {size_s:?}")))?;
+            if size > MAX_BODY {
+                return Err(Error::TooLarge);
+            }
             pos = line_end + 2;
             if size == 0 {
-                // trailers until an empty line
+                // Trailers until an empty line. Each line and their total are capped, and
+                // the search resumes where the previous read stopped (no quadratic rescan).
+                let trailers_start = pos;
                 loop {
+                    let mut scanned = pos;
                     let end = loop {
-                        if let Some(i) = find(&self.buf[pos..], b"\r\n") {
-                            break pos + i;
+                        if let Some(i) = find(&self.buf[scanned..], b"\r\n") {
+                            break scanned + i;
                         }
+                        if self.buf.len() - pos > MAX_TRAILER_LINE {
+                            return Err(Error::Http("trailer line too long".into()));
+                        }
+                        // Keep one byte back: a CR may be the last byte read so far.
+                        scanned = self.buf.len().saturating_sub(1).max(pos);
                         if !self.fill().await? {
                             return Err(Error::Http("connection closed in trailers".into()));
                         }
@@ -211,13 +272,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
                     if empty {
                         return Ok(pos);
                     }
+                    if pos - trailers_start > MAX_TRAILERS {
+                        return Err(Error::Http("trailers too large".into()));
+                    }
                 }
             }
             if pos - start > MAX_BODY {
                 return Err(Error::TooLarge);
             }
-            self.need(pos + size + 2).await?;
-            pos += size + 2;
+            let data_end = pos.checked_add(size).ok_or(Error::TooLarge)?;
+            let next = data_end.checked_add(2).ok_or(Error::TooLarge)?;
+            self.need(next).await?;
+            if &self.buf[data_end..next] != b"\r\n" {
+                return Err(Error::Http("missing CRLF after chunk data".into()));
+            }
+            pos = next;
         }
     }
 
@@ -240,13 +309,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
             self.io.flush().await?;
         }
 
-        let end = if is_chunked(&headers) {
-            self.chunked_end(head_len).await?
-        } else if let Some(n) = content_length(&headers)? {
-            self.need(head_len + n).await?;
-            head_len + n
-        } else {
-            head_len
+        let end = match request_framing(&headers)? {
+            Some(Framing::Chunked) => self.chunked_end(head_len).await?,
+            Some(Framing::Length(n)) => self.need_body(head_len, n).await?,
+            None => head_len,
         };
         let raw = self.buf.split_to(end).freeze();
         Ok(Some(Request { method, target, version, headers, head_len, raw }))
@@ -255,7 +321,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
     /// Read one response to a request with the given method.
     pub async fn read_response(&mut self, req_method: &str) -> Result<Response> {
         loop {
-            let head_len = self.head().await?.ok_or_else(|| Error::Http("upstream closed before responding".into()))?;
+            let head_len = self.head().await?.ok_or_else(|| Error::Http(crate::upstream::UPSTREAM_CLOSED.into()))?;
             let mut hdrs = [httparse::EMPTY_HEADER; MAX_HEADERS];
             let mut resp = httparse::Response::new(&mut hdrs);
             resp.parse(&self.buf[..head_len]).map_err(|e| Error::Http(e.to_string()))?;
@@ -269,10 +335,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
             let end = if no_body {
                 head_len
             } else if is_chunked(&headers) {
+                // Chunked wins over any Content-Length (RFC 9112 6.3).
                 self.chunked_end(head_len).await?
-            } else if let Some(n) = content_length(&headers)? {
-                self.need(head_len + n).await?;
-                head_len + n
+            } else if let (false, Some(n)) = (has_transfer_encoding(&headers), content_length(&headers)?) {
+                self.need_body(head_len, n).await?
             } else {
                 close_delimited = true;
                 while self.fill().await? {
@@ -384,6 +450,56 @@ mod tests {
         let req = conn.read_request().await.unwrap().unwrap();
         assert_eq!(req.target, "/p");
         assert_eq!(req.header("x-a"), Some(&b"1"[..]));
+    }
+
+    #[tokio::test]
+    async fn rejects_ambiguous_framing() {
+        for raw in [
+            &b"POST / HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd"[..],
+            b"POST / HTTP/1.1\r\nContent-Length: 3, 4\r\n\r\nabcd",
+            b"POST / HTTP/1.1\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            b"POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n",
+            b"POST / HTTP/1.1\r\nContent-Length: +3\r\n\r\nabc",
+            b"POST / HTTP/1.1\r\nContent-Length: 18446744073709551615\r\n\r\n",
+            b"POST / HTTP/1.1\r\nContent-Length: 99999999999999999999999\r\n\r\n",
+        ] {
+            assert!(parse_req(raw).await.is_err(), "{:?}", String::from_utf8_lossy(raw));
+        }
+        // Identical duplicates are fine.
+        let r = parse_req(b"POST / HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\nabc").await.unwrap().unwrap();
+        assert_eq!(r.body(), b"abc");
+    }
+
+    #[tokio::test]
+    async fn hostile_chunk_sizes() {
+        for raw in [
+            &b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nabc\r\n0\r\n\r\n"[..],
+            b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nfffffffffffffffe\r\n",
+            b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabcXY0\r\n\r\n",
+        ] {
+            assert!(parse_req(raw).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn trailers_are_capped() {
+        let mut raw = b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n".to_vec();
+        raw.extend(std::iter::repeat_n(b'a', MAX_TRAILER_LINE + 10));
+        assert!(parse_req(&raw).await.is_err());
+        let mut raw = b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n".to_vec();
+        for _ in 0..(MAX_TRAILERS / 10 + 10) {
+            raw.extend_from_slice(b"X-T: 1234\r\n");
+        }
+        raw.extend_from_slice(b"\r\n");
+        assert!(parse_req(&raw).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn response_chunked_wins_over_length() {
+        let (mut a, b) = tokio::io::duplex(1 << 16);
+        a.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n").await.unwrap();
+        let r = Conn::new(b).read_response("GET").await.unwrap();
+        assert!(r.raw.ends_with(b"0\r\n\r\n"));
     }
 
     #[test]
