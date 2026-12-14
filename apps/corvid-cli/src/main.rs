@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 mod mcp_bridge;
+mod offline;
 use corvid_server::Config;
 
 /// Corvid: intercepting HTTP(S) proxy with a GraphQL API.
@@ -41,14 +42,24 @@ enum Command {
         #[arg(long, env = "CORVID_TOKEN")]
         token: Option<String>,
     },
+    #[command(flatten)]
+    Offline(offline::Offline),
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
-    if let Some(Command::Mcp { url, token }) = args.command {
-        // stdout carries the protocol: no logging there.
-        return mcp_bridge::run(url.trim_end_matches('/'), token).await;
+    let args_command = args.command;
+    match args_command {
+        Some(Command::Mcp { url, token }) => {
+            // stdout carries the protocol: no logging there.
+            return mcp_bridge::run(url.trim_end_matches('/'), token).await;
+        }
+        Some(Command::Offline(cmd)) => {
+            let data_path = args.data_path.unwrap_or_else(corvid_server::default_data_path);
+            return offline::run(data_path, cmd).await;
+        }
+        None => {}
     }
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
