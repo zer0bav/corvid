@@ -72,6 +72,8 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl Shift D", "Send the selected request to Decoder"),
     ("Ctrl Shift X", "Copy the selected request as cURL"),
     ("Ctrl ↵ · Ctrl Space", "Send in Replay · Ctrl ↵ forwards in Intercept"),
+    ("F · D · R", "Intercept (outside the editor): forward, drop, copy to Replay"),
+    ("← → ↑ ↓", "Sitemap: move through the tree, open and close nodes"),
     ("Right-click", "Send any request row to Replay, Automate, Comparer, Decoder, AI or the clipboard"),
     ("/", "Focus the page's search or filter box"),
     ("↑ ↓", "Move through simple lists (Scopes, Filters, Findings, Environment, Workflows, Files)"),
@@ -222,6 +224,7 @@ impl CorvidApp {
                     this.assistant.update(cx, |a, cx| a.analyze_request_id(*id, window, cx));
                     cx.notify();
                 }
+                F::Toast(msg) => this.toast(msg.clone(), IconName::FileDown, theme::OK, cx),
             }
         })
         .detach();
@@ -498,6 +501,7 @@ impl CorvidApp {
             Page::Environment => Some(self.environment.read(cx).search_input()),
             Page::Workflows => Some(self.workflows.read(cx).search_input()),
             Page::Files => Some(self.files.read(cx).search_input()),
+            Page::Sitemap => Some(self.sitemap.read(cx).search_input()),
             _ => None,
         };
         if let Some(input) = input {

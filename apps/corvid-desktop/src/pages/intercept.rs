@@ -3,6 +3,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -13,6 +14,8 @@ use crate::app::recv;
 use crate::backend::BackendHandle;
 use crate::theme::{self, c, ca};
 use crate::ui;
+
+actions!(corvid_intercept, [InterceptForward, InterceptDrop]);
 
 pub struct InterceptPage {
     backend: BackendHandle,
@@ -28,6 +31,13 @@ pub struct InterceptPage {
     /// Filter text to push into the input at the next render.
     filter_load: Option<String>,
     flash: Option<SharedString>,
+    /// The page's focus, for the F / D / R keys outside the editor.
+    focus: FocusHandle,
+    /// Hold only in-scope messages: the scope, when set.
+    scope_id: Option<i64>,
+    /// The scope picked last, reused when "Only in-scope" is turned back on.
+    last_scope: Option<i64>,
+    scopes: Vec<(i64, String)>,
     _subs: Vec<Subscription>,
 }
 
@@ -98,12 +108,78 @@ impl InterceptPage {
             filter,
             filter_load: None,
             flash: None,
+            focus: cx.focus_handle(),
+            scope_id: None,
+            last_scope: None,
+            scopes: Vec::new(),
             _subs: subs,
         };
         this.refresh_queue(cx);
         this.refresh_options(cx);
+        this.reload_scopes(cx);
         this.listen(cx);
         this
+    }
+
+    fn reload_scopes(&mut self, cx: &mut Context<Self>) {
+        let svc = self.backend.service();
+        let fut = self.backend.call(async move { svc.scopes().await.map(|v| v.into_iter().map(|s| (s.id, s.data.name)).collect::<Vec<_>>()).unwrap_or_default() });
+        cx.spawn(async move |this, cx| {
+            if let Ok(list) = fut.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.scopes = list;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Hold only messages in scope `scope_id` (`None`: everything that matches the filter).
+    fn set_scope(&mut self, scope_id: Option<i64>, cx: &mut Context<Self>) {
+        if scope_id.is_some() {
+            self.last_scope = scope_id;
+        }
+        self.scope_id = scope_id;
+        cx.notify();
+        let svc = self.backend.service();
+        let fut = self.backend.call(async move {
+            let mut o = svc.intercept_options().await.map_err(|e| e.to_string())?;
+            o.scope_id = scope_id;
+            svc.set_intercept_options(o).await.map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let r = fut.await.and_then(|r| r);
+            let _ = this.update(cx, |this, cx| {
+                if let Err(e) = r {
+                    this.flash = Some(format!("Scope not saved: {e}").into());
+                }
+                this.refresh_options(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Turn "Only in-scope" on (last or first scope) or off.
+    fn toggle_scope(&mut self, cx: &mut Context<Self>) {
+        if self.scope_id.is_some() {
+            self.set_scope(None, cx);
+            return;
+        }
+        let pick = self.last_scope.filter(|id| self.scopes.iter().any(|(s, _)| s == id)).or_else(|| self.scopes.first().map(|(id, _)| *id));
+        match pick {
+            Some(id) => self.set_scope(Some(id), cx),
+            None => {
+                self.flash = Some("Create a scope first (Scopes page)".into());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Ask the AI about the selected held response's request.
+    fn analyze_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rid) = self.selected.and_then(|id| self.items.iter().find(|p| p.id == id)).filter(|p| p.kind == Kind::Response).and_then(|p| p.request_id) else { return };
+        window.dispatch_action(Box::new(ui::SendRequest { id: rid, dest: ui::SendDest::AnalyzeAi }), cx);
     }
 
     fn refresh_queue(&mut self, cx: &mut Context<Self>) {
@@ -135,6 +211,10 @@ impl InterceptPage {
                         this.req_enabled = o.request_enabled;
                         this.resp_enabled = o.response_enabled;
                         this.ws_enabled = o.ws_enabled;
+                        this.scope_id = o.scope_id;
+                        if o.scope_id.is_some() {
+                            this.last_scope = o.scope_id;
+                        }
                         this.filter_load = Some(o.request_filter.unwrap_or_default());
                     }
                     cx.notify();
@@ -151,6 +231,7 @@ impl InterceptPage {
                 let alive = this.update(cx, |this, cx| match ev {
                     corvid_service::ServiceEvent::InterceptQueueChanged => this.refresh_queue(cx),
                     corvid_service::ServiceEvent::InterceptOptionsChanged => this.refresh_options(cx),
+                    corvid_service::ServiceEvent::ScopesChanged | corvid_service::ServiceEvent::ProjectChanged => this.reload_scopes(cx),
                     _ => {}
                 });
                 if alive.is_err() {
@@ -304,7 +385,10 @@ impl InterceptPage {
                 .border_color(c(theme::LINE_SOFT))
                 .when(active, |e| e.bg(ca(theme::ACCENT, 0.08)))
                 .hover(|e| e.bg(c(theme::BG_2)))
-                .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.select(id, cx);
+                }))
                 .child(div().w(px(3.)).h_full().bg(if active { c(theme::ACCENT) } else { c(color) }))
                 .child(ui::icon(name, 13., color))
                 .child(
@@ -342,6 +426,9 @@ impl InterceptPage {
             Kind::Response => "Held response",
             Kind::StreamWs => "Held WebSocket message",
         };
+        let is_request = p.kind == Kind::Request;
+        // AI analysis needs a recorded request: only held responses carry one.
+        let analyze_id = if p.kind == Kind::Response { p.request_id } else { None };
         v_flex()
             .size_full()
             .child(
@@ -350,9 +437,33 @@ impl InterceptPage {
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(kind))
                     .child(ui::caption(p.target.authority()))
                     .child(div().flex_1())
-                    .child(Button::new("drop").icon(IconName::Ban).label("Drop").small().ghost().on_click(cx.listener(|this, _, _, cx| this.drop_one(cx))))
-                    .child(Button::new("fwd").icon(IconName::Send).label("Forward").small().primary().on_click(cx.listener(|this, _, _, cx| this.forward(cx))))
-                    .child(ui::kbd("Ctrl ↵")),
+                    .when(analyze_id.is_some(), |el| {
+                        el.child(
+                            Button::new("ai")
+                                .icon(IconName::Sparkles)
+                                .label("Analyze with AI")
+                                .small()
+                                .ghost()
+                                .tooltip("Explain this response and its request with the AI assistant")
+                                .on_click(cx.listener(|this, _, window, cx| this.analyze_selected(window, cx))),
+                        )
+                    })
+                    .when(is_request, |el| {
+                        el.child(
+                            Button::new("to-replay")
+                                .icon(IconName::Repeat)
+                                .label("Replay")
+                                .small()
+                                .ghost()
+                                .tooltip("Copy the request (with edits) to a new Replay session  (R)")
+                                .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(crate::app::SendSelectedToReplay), cx))),
+                        )
+                        .child(ui::kbd("R"))
+                    })
+                    .child(Button::new("drop").icon(IconName::Ban).label("Drop").small().ghost().tooltip("Drop the message  (D)").on_click(cx.listener(|this, _, _, cx| this.drop_one(cx))))
+                    .child(ui::kbd("D"))
+                    .child(Button::new("fwd").icon(IconName::Send).label("Forward").small().primary().tooltip("Forward the message  (F, or Ctrl ↵ in the editor)").on_click(cx.listener(|this, _, _, cx| this.forward(cx))))
+                    .child(ui::kbd("F")),
             )
             .child(ui::editor(&self.editor, false))
             .into_any_element()
@@ -367,8 +478,36 @@ impl Render for InterceptPage {
         let resp_on = self.resp_enabled;
         let ws_on = self.ws_enabled;
         let n = self.items.len();
+        let scope_on = self.scope_id.is_some();
+        let scope_name = self.scope_id.and_then(|id| self.scopes.iter().find(|(s, _)| *s == id)).map(|(_, n)| n.clone());
+        let weak = cx.entity().downgrade();
+        let scopes = self.scopes.clone();
+        let current_scope = self.scope_id;
+        let scope_picker = Button::new("scope-pick")
+            .label(SharedString::from(scope_name.unwrap_or_else(|| "Pick scope".into())))
+            .icon(IconName::ChevronDown)
+            .small()
+            .ghost()
+            .tooltip("The scope that held messages must be in")
+            .dropdown_menu(move |menu, _, _| {
+                if scopes.is_empty() {
+                    return menu.label("No scopes yet: create one on the Scopes page");
+                }
+                let mut menu = menu;
+                for (id, name) in &scopes {
+                    let (id, weak) = (*id, weak.clone());
+                    menu = menu.item(PopupMenuItem::new(name.clone()).checked(current_scope == Some(id)).on_click(move |_, _, cx: &mut App| {
+                        let _ = weak.update(cx, |this, cx| this.set_scope(Some(id), cx));
+                    }));
+                }
+                menu
+            });
         v_flex()
             .size_full()
+            .track_focus(&self.focus)
+            .key_context("Intercept")
+            .on_action(cx.listener(|this, _: &InterceptForward, _, cx| this.forward(cx)))
+            .on_action(cx.listener(|this, _: &InterceptDrop, _, cx| this.drop_one(cx)))
             .child(
                 ui::toolbar()
                     .child(
@@ -396,6 +535,13 @@ impl Render for InterceptPage {
                     .child(ui::switch_chip("req", IconName::ArrowUpRight, "Requests", req_on, theme::ACCENT).on_click(cx.listener(move |this, _, _, cx| this.set_enabled(Toggle::Requests, !req_on, cx))))
                     .child(ui::switch_chip("res", IconName::ArrowDownLeft, "Responses", resp_on, theme::REDIR).on_click(cx.listener(move |this, _, _, cx| this.set_enabled(Toggle::Responses, !resp_on, cx))))
                     .child(ui::switch_chip("ws", IconName::Cable, "WebSockets", ws_on, theme::OK).on_click(cx.listener(move |this, _, _, cx| this.set_enabled(Toggle::WebSockets, !ws_on, cx))))
+                    .child(div().w(px(1.)).h(px(20.)).bg(c(theme::LINE)))
+                    .child(
+                        ui::switch_chip("scope", IconName::Target, "Only in-scope", scope_on, theme::CYAN)
+                            .tooltip(ui::tip("Hold only messages whose host and path are in the chosen scope"))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_scope(cx))),
+                    )
+                    .child(scope_picker)
                     .child(div().flex_1())
                     .child(ui::tag(format!("{n} held"), c(if n > 0 { theme::ACCENT } else { theme::FG_DIM })))
                     .child(Button::new("fwd-all").icon(IconName::ChevronsRight).label("Forward all").small().ghost().disabled(n == 0).on_click(cx.listener(|this, _, _, cx| this.forward_all(cx))))

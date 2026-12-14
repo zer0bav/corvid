@@ -74,11 +74,21 @@ fn main() {
             KeyBinding::new("ctrl-shift-d", app::SendSelectedToDecoder, Some("corvid")),
             KeyBinding::new("ctrl-shift-x", app::CopySelectedCurl, Some("corvid")),
             KeyBinding::new("ctrl-space", pages::replay::ReplaySend, Some("Replay")),
+            KeyBinding::new("ctrl-enter", pages::replay::ReplaySend, Some("Replay")),
             // Outside text inputs only, so typing "/" or arrows still edits text.
             KeyBinding::new("/", app::FocusSearch, Some("corvid && !Input")),
             KeyBinding::new("escape", app::Dismiss, Some("corvid && !Input")),
             KeyBinding::new("down", app::SelectNext, Some("corvid && !Input")),
             KeyBinding::new("up", app::SelectPrev, Some("corvid && !Input")),
+            // Intercept, outside the editor: F forwards, D drops, R copies to Replay.
+            KeyBinding::new("f", pages::intercept::InterceptForward, Some("Intercept && !Input")),
+            KeyBinding::new("d", pages::intercept::InterceptDrop, Some("Intercept && !Input")),
+            KeyBinding::new("r", app::SendSelectedToReplay, Some("Intercept && !Input")),
+            // Sitemap tree: arrows move, open and close nodes.
+            KeyBinding::new("up", pages::sitemap::TreeUp, Some("Sitemap && !Input")),
+            KeyBinding::new("down", pages::sitemap::TreeDown, Some("Sitemap && !Input")),
+            KeyBinding::new("left", pages::sitemap::TreeLeft, Some("Sitemap && !Input")),
+            KeyBinding::new("right", pages::sitemap::TreeRight, Some("Sitemap && !Input")),
         ]);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(None, size(px(1440.), px(900.)), cx)),
