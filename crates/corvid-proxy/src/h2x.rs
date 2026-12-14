@@ -147,6 +147,11 @@ async fn send_full_body(stream: &mut h2::SendStream<Bytes>, mut data: Bytes) -> 
     Ok(())
 }
 
+/// Concurrent streams a MITM'd client may open on one connection.
+const H2_MAX_STREAMS: u32 = 128;
+/// Largest request body buffered per client stream (all 128 streams may be in flight).
+const H2_MAX_STREAM_BODY: usize = 64 * 1024 * 1024;
+
 /// Read a whole HTTP/2 recv-stream body into memory (bounded).
 async fn recv_full_body(body: &mut h2::RecvStream) -> Result<Vec<u8>> {
     let mut out = Vec::new();
@@ -202,8 +207,14 @@ impl Proxy {
     }
 
     /// Serve a MITM'd HTTP/2 connection for `target` (client negotiated ALPN `h2`).
+    /// Stream tasks live in a `JoinSet`, so they are aborted when the connection ends.
     pub(crate) async fn h2_serve(self: Arc<Self>, io: BoxIo, target: Target) -> Result<()> {
-        let mut conn = h2::server::handshake(io).await.map_err(|e| Error::Http(format!("h2 handshake: {e}")))?;
+        let mut conn = h2::server::Builder::new()
+            .max_concurrent_streams(H2_MAX_STREAMS)
+            .handshake(io)
+            .await
+            .map_err(|e| Error::Http(format!("h2 handshake: {e}")))?;
+        let mut tasks = tokio::task::JoinSet::new();
         while let Some(accepted) = conn.accept().await {
             let (req, respond) = match accepted {
                 Ok(x) => x,
@@ -212,14 +223,17 @@ impl Proxy {
                     break;
                 }
             };
+            // Reap finished streams so the set does not grow with the connection's age.
+            while tasks.try_join_next().is_some() {}
             let this = self.clone();
             let target = target.clone();
-            tokio::spawn(async move {
+            tasks.spawn(async move {
                 if let Err(e) = this.h2_stream(req, respond, target).await {
                     tracing::debug!(error = %e, "h2 stream ended with error");
                 }
             });
         }
+        tasks.abort_all();
         Ok(())
     }
 
@@ -237,7 +251,7 @@ impl Proxy {
             let chunk = chunk.map_err(|e| Error::Http(format!("h2 request body: {e}")))?;
             body.flow_control().release_capacity(chunk.len()).ok();
             req_body.extend_from_slice(&chunk);
-            if req_body.len() > crate::h1::MAX_BODY {
+            if req_body.len() > H2_MAX_STREAM_BODY {
                 return Err(Error::TooLarge);
             }
         }

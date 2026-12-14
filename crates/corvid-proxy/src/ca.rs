@@ -24,7 +24,39 @@ pub struct CertificateAuthority {
     issuer: Issuer<'static, KeyPair>,
     leaf_key: KeyPair,
     leaf_signing: Arc<dyn rustls::sign::SigningKey>,
-    cache: Mutex<HashMap<String, Arc<CertifiedKey>>>,
+    cache: Mutex<LeafCache>,
+}
+
+/// Most leaf certificates kept in memory; the least recently used one is evicted.
+const LEAF_CACHE_CAP: usize = 4096;
+
+/// A small LRU of minted leaves keyed by host. Eviction scans for the oldest entry,
+/// which is cheap next to minting a certificate (it only happens on a miss when full).
+#[derive(Default)]
+struct LeafCache {
+    map: HashMap<String, (Arc<CertifiedKey>, u64)>,
+    tick: u64,
+}
+
+impl LeafCache {
+    fn get(&mut self, host: &str) -> Option<Arc<CertifiedKey>> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.get_mut(host).map(|(k, t)| {
+            *t = tick;
+            k.clone()
+        })
+    }
+
+    fn insert(&mut self, host: String, key: Arc<CertifiedKey>, cap: usize) {
+        self.tick += 1;
+        if !self.map.contains_key(&host) && self.map.len() >= cap {
+            if let Some(oldest) = self.map.iter().min_by_key(|(_, (_, t))| *t).map(|(h, _)| h.clone()) {
+                self.map.remove(&oldest);
+            }
+        }
+        self.map.insert(host, (key, self.tick));
+    }
 }
 
 fn date(d: chrono::DateTime<Utc>) -> time::OffsetDateTime {
@@ -63,7 +95,7 @@ impl CertificateAuthority {
             issuer,
             leaf_key,
             leaf_signing,
-            cache: Mutex::new(HashMap::new()),
+            cache: Mutex::new(LeafCache::default()),
         })
     }
 
@@ -108,7 +140,7 @@ impl CertificateAuthority {
         params.serial_number = Some(SerialNumber::from_slice(uuid::Uuid::new_v4().as_bytes()));
         let cert = params.signed_by(&self.leaf_key, &self.issuer)?;
         let ck = Arc::new(CertifiedKey::new(vec![cert.der().clone(), self.cert_der.clone()], self.leaf_signing.clone()));
-        self.cache.lock().unwrap().insert(host, ck.clone());
+        self.cache.lock().unwrap().insert(host, ck.clone(), LEAF_CACHE_CAP);
         Ok(ck)
     }
 
@@ -160,4 +192,26 @@ fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     std::fs::write(path, data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaf_cache_is_bounded_lru() {
+        let (c, k) = CertificateAuthority::generate_pem().unwrap();
+        let ca = CertificateAuthority::from_pem(&c, &k).unwrap();
+        let key = ca.leaf("a.test").unwrap();
+        let mut cache = LeafCache::default();
+        for i in 0..5 {
+            cache.insert(format!("h{i}"), key.clone(), 3);
+            // Keep h0 hot so it survives eviction.
+            cache.get("h0");
+        }
+        assert_eq!(cache.map.len(), 3);
+        assert!(cache.get("h0").is_some());
+        assert!(cache.get("h4").is_some());
+        assert!(cache.get("h1").is_none());
+    }
 }
