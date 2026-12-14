@@ -72,6 +72,8 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl Shift D", "Send the selected request to Decoder"),
     ("Ctrl Shift X", "Copy the selected request as cURL"),
     ("Ctrl ↵ · Ctrl Space", "Send in Replay · Ctrl ↵ forwards in Intercept"),
+    ("F · D · R", "Intercept (outside the editor): forward, drop, copy to Replay"),
+    ("← → ↑ ↓", "Sitemap: move through the tree, open and close nodes"),
     ("Right-click", "Send any request row to Replay, Automate, Comparer, Decoder, AI or the clipboard"),
     ("/", "Focus the page's search or filter box"),
     ("↑ ↓", "Move through simple lists (Scopes, Filters, Findings, Environment, Workflows, Files)"),
