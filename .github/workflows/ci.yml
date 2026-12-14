@@ -1,5 +1,9 @@
 name: ci
 on: [push, pull_request]
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   rust:
     runs-on: ubuntu-latest
@@ -17,12 +21,31 @@ jobs:
             libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev \
             libasound2-dev libssl-dev libzstd-dev
       - uses: dtolnay/rust-toolchain@stable
-        with: { components: clippy }
+        with: { components: "clippy, rustfmt" }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - name: Tier-1 API compatibility
         run: |
           cargo build -p corvid-cli
           ./target/debug/corvid --listen 127.0.0.1:18080 --data-path "$RUNNER_TEMP/corvid" &
+          SERVER_PID=$!
+          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
           for i in $(seq 1 50); do curl -sf -o /dev/null 127.0.0.1:18080/ && break; sleep 0.2; done
-          python3 tools/compat_check.py http://127.0.0.1:18080/graphql || echo "::warning::Tier-1 compatibility incomplete"
+          curl -sf -o /dev/null 127.0.0.1:18080/ || { echo "server did not start"; exit 1; }
+          python3 tools/compat_check.py http://127.0.0.1:18080/graphql
+
+  audit:
+    # Advisory database check: always visible, never blocks the build.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { shared-key: audit }
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: cargo audit
+        run: cargo audit
