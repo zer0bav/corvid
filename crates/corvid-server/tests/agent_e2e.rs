@@ -132,7 +132,9 @@ async fn agent_loop_with_builtin_and_mcp_tools() {
         }
         let last = svc.agent_step(&items, &cat).await.unwrap();
         assert!(last.calls.is_empty());
-        assert_eq!(last.text, "got 2 results, echo:hi", "{provider}");
+        // Tool results reach the model fenced as untrusted data.
+        assert!(last.text.starts_with("got 2 results, <untrusted_http_data"), "{provider}: {}", last.text);
+        assert!(last.text.contains("\necho:hi\n</untrusted_http_data>"), "{provider}: {}", last.text);
     }
     // Every request carried the full tool catalogue.
     for req in seen.lock().unwrap().iter() {

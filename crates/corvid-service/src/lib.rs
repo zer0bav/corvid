@@ -6,6 +6,10 @@
 
 pub mod agent;
 pub mod ai;
+pub mod ai_context;
+pub mod ai_store;
+pub mod ai_stream;
+pub mod ai_tasks;
 pub mod automate;
 pub mod decoder;
 pub mod dns;
@@ -20,10 +24,12 @@ pub mod oob;
 pub mod paramdiscovery;
 pub mod plugins;
 pub mod replay;
+pub mod report;
 pub mod scanner;
 pub mod sequencer;
 pub mod streamql;
 pub mod tools;
+mod tools_ext;
 pub mod scope;
 pub mod sitemap;
 pub mod tamper;

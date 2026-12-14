@@ -230,11 +230,13 @@ impl AssistantPage {
             provider: self.provider.read(cx).value().trim().to_lowercase(),
             base_url: self.base_url.read(cx).value().trim().trim_end_matches('/').to_string(),
             // Preserve the stored key when the field is left blank.
-            api_key: if key_input.trim().is_empty() { self.cfg.api_key.clone() } else { key_input.trim().to_string() },
+            // (dropped when the base URL moves to another host).
+            api_key: corvid_service::ai::carry_api_key(&self.cfg, self.base_url.read(cx).value().trim(), Some(key_input.trim().to_string()).filter(|k| !k.is_empty())),
             model: self.model.read(cx).value().trim().to_string(),
             max_tokens: self.max_tokens.read(cx).value().trim().parse().unwrap_or(self.cfg.max_tokens).clamp(1, 200_000),
             temperature: self.temperature.read(cx).value().trim().parse().unwrap_or(self.cfg.temperature).clamp(0.0, 2.0),
             system_prompt: self.system_prompt.read(cx).value().to_string(),
+            ..self.cfg.clone()
         };
         if cfg.provider.is_empty() {
             cfg.provider = "openai".into();

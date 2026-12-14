@@ -39,7 +39,7 @@ pub struct MutationRoot(requests::RequestsMutation, projects::ProjectsMutation, 
 
 #[derive(MergedSubscription, Default)]
 #[graphql(name = "SubscriptionRoot")]
-pub struct SubscriptionRoot(requests::RequestsSubscription, auth::AuthSubscription);
+pub struct SubscriptionRoot(requests::RequestsSubscription, auth::AuthSubscription, services::AiSubscription);
 
 pub type ApiSchema = Schema<QueryRoot, MutationRoot, SubscriptionRoot>;
 

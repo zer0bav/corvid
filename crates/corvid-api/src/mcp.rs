@@ -60,7 +60,11 @@ pub async fn handle(st: &ApiState, msg: &Value) -> Option<Value> {
                 Ok(v) => {
                     let mut s = serde_json::to_string_pretty(&v).unwrap_or_default();
                     if s.len() > MAX_TEXT * 8 {
-                        s.truncate(MAX_TEXT * 8);
+                        let mut cut = MAX_TEXT * 8;
+                        while !s.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        s.truncate(cut);
                         s.push_str("\n…[truncated]");
                     }
                     rpc_ok(id, json!({ "content": [{ "type": "text", "text": s }], "structuredContent": v, "isError": false }))
