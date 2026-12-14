@@ -236,9 +236,15 @@ Things that work differently from what you might expect, or are not done yet:
   Real use needs a delegated domain and the privileged ports 53 and 80.
 - **DNS overrides** pin hosts for direct connections only. Requests sent through an upstream proxy are
   resolved there, and there is no custom resolver.
-- **Desktop-only features:** the AI agent with its MCP server list and StreamQL filters are not exposed
-  over GraphQL or in the web UI yet.
-- **Bodies are buffered** in memory, up to 512 MiB per message.
+- **Desktop-only features:** the AI agent loop with its MCP server list, the AI drawer and StreamQL filters
+  are not exposed in the web UI yet. Chat streaming (`aiChatStream`), conversations, usage, NL→HTTPQL,
+  rule generation, findings triage and reports are available over GraphQL.
+- **AI scope:** the agent's sending tools are limited to the project's scopes (or `scopeIds` in the AI
+  config). With no scope defined there is no restriction, so define one before handing the agent a target.
+- **API access from browsers:** cross-origin requests to `/graphql`, `/ws/graphql` and `/mcp` are refused,
+  and guest tokens are only issued to loopback clients. Set `CORVID_ALLOWED_ORIGINS` for extra UI origins.
+- **Bodies are buffered** in memory, up to 512 MiB per message (64 MiB per HTTP/2 stream and WebSocket frame;
+  decompression for display is capped at 64 MiB).
 
 ## Layout
 
@@ -251,7 +257,7 @@ Things that work differently from what you might expect, or are not done yet:
 | `crates/corvid-service` | Intercept, replay, automate, workflows, findings, Traffic Intel |
 | `crates/corvid-api` | GraphQL API, MCP server, HTTP routes |
 | `crates/corvid-server` | Wires proxy, service and API together |
-| `apps/corvid-cli` | `corvid` server binary (proxy + API + embedded UI) and `corvid mcp` |
+| `apps/corvid-cli` | `corvid` server binary (proxy + API + embedded UI), `corvid mcp`, and offline `send`/`export`/`import`/`findings`/`project` commands |
 | `apps/corvid-desktop` | Native desktop app |
 | `packaging/` | Logo and desktop entry |
 | `web/` | Vue 3 web UI |
