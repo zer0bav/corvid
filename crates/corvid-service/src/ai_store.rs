@@ -121,7 +121,7 @@ mod tests {
 
     #[test]
     fn agent_items_round_trip_through_rows() {
-        let items = vec![
+        let items = [
             AgentItem::User("go".into()),
             AgentItem::Assistant { text: "ok".into(), calls: vec![ToolCall { id: "c1".into(), name: "corvid__list_requests".into(), arguments: json!({ "limit": 3 }) }] },
             AgentItem::ToolResult { call_id: "c1".into(), name: "corvid__list_requests".into(), content: "[]".into(), is_error: true },

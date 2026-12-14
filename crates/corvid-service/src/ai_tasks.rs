@@ -250,10 +250,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(q, "resp.code.gte:400");
-        let seen = seen.lock().unwrap();
-        assert_eq!(seen.len(), 2);
-        assert_eq!(seen[1].len(), 3);
-        assert!(seen[1][2].content.contains("not valid"));
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            assert_eq!(seen[1].len(), 3);
+            assert!(seen[1][2].content.contains("not valid"));
+        }
 
         // Two bad answers: an error, no third call.
         let calls = Mutex::new(0);

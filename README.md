@@ -172,11 +172,15 @@ Corvid speaks the Model Context Protocol itself, so AI agents can drive the prox
 Tools: `traffic_overview`, `list_requests` (HTTPQL), `get_request`, `send_request`, `resend_request`,
 `intercept_status` / `intercept_set` / `intercept_forward` / `intercept_drop`, `list_findings`,
 `create_finding`, `transform`, and the traffic-model tools `predict_endpoints`, `risky_requests`,
-`find_anomalies`, `similar_requests`, `predict_params`, `next_requests`.
+`find_anomalies`, `similar_requests`, `predict_params`, `next_requests`, plus `automate_create` /
+`automate_start` / `automate_results`, `replay_sessions_list` / `replay_send`, `sitemap_tree`, `scopes_list` /
+`scope_create`, `tamper_rules_list` / `tamper_rule_test` / `tamper_rule_create`, `oob_payload` /
+`oob_interactions`, `workflows_list` / `workflow_run_convert` / `workflow_run_active`, `ws_streams` /
+`ws_messages` and `diff_responses`.
 
 ### AI agent and MCP client
 
-The **AI Assistant** page has an **Agent** mode. The model gets Corvid's 18 tools plus the tools of every
+The **AI Assistant** page has an **Agent** mode. The model gets Corvid's 37 tools plus the tools of every
 enabled MCP server you add under **MCP servers** (Streamable HTTP with optional headers, or a stdio command
 with optional environment). Each tool call shows up as a card:
 
@@ -188,6 +192,25 @@ with optional environment). Each tool call shows up as a card:
 The loop lives in `corvid_service::agent` (OpenAI `tool_calls` and Anthropic `tool_use` formats) and the
 MCP client in `corvid_service::mcp_client`. Model and MCP traffic go out over Corvid's own HTTP stack and
 are never recorded in history.
+
+Guard rails and plumbing:
+
+- **Scope guard.** Every tool that sends traffic (`send_request`, `resend_request`, `replay_send`,
+  `automate_create`/`automate_start`, `workflow_run_active`) refuses targets outside the AI scopes: the scopes
+  listed in the AI config, else every project scope. Scopes the AI creates get an `[AI] ` prefix and do not
+  widen its own reach. With no scopes there is no restriction; *allow out-of-scope* turns the guard off.
+- **Prompt-injection fencing.** Traffic and tool results reach the model inside
+  `<untrusted_http_data>` blocks (closing tags inside are escaped), and the system prompt tells the model
+  not to follow instructions found there. `Cookie`, `Authorization` and `Set-Cookie` values are redacted for
+  remote endpoints by default (configurable; off for local models).
+- **Local models.** An `ollama` preset, model discovery (`aiModels`: `/api/tags`, `/v1/models`) and no
+  key needed for loopback endpoints. Remote endpoints go through the configured upstream proxy.
+- **Robustness.** Retries with backoff on 429/5xx/connection errors (honours `Retry-After`), a context
+  budget that trims old turns, HTTP-aware clipping, and tolerance of malformed tool-call arguments.
+- **GraphQL.** `aiUsage` (per-project token totals), `aiChatStream` (SSE streaming subscription),
+  saved conversations (`aiConversations`, `aiConversation`, `createAiConversation`, `appendAiMessage`,
+  `renameAiConversation`, `deleteAiConversation`), and `aiSuggestHttpql`, `aiSuggestTamperRule`,
+  `aiTriageFindings`, `aiReport` (falls back to a plain Markdown report without a model).
 
 ### Traffic Intel (local model)
 
