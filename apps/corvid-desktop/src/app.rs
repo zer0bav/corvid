@@ -498,6 +498,7 @@ impl CorvidApp {
             Page::Environment => Some(self.environment.read(cx).search_input()),
             Page::Workflows => Some(self.workflows.read(cx).search_input()),
             Page::Files => Some(self.files.read(cx).search_input()),
+            Page::Sitemap => Some(self.sitemap.read(cx).search_input()),
             _ => None,
         };
         if let Some(input) = input {
