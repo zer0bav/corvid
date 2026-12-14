@@ -463,6 +463,7 @@ impl HistoryPage {
         self.pending_note = Some(row.annotation.clone().unwrap_or_default());
         self.note_status = None;
         self.selected = Some(row.clone());
+        let id = row.id;
         let ws = self.backend.server.workspace.clone();
         let fut = self.backend.call(async move {
             let p = ws.current().await?;
@@ -476,9 +477,9 @@ impl HistoryPage {
         cx.spawn(async move |this, cx| {
             let Ok(Some((req, resp))) = fut.await else { return };
             let _ = this.update(cx, |this, cx| {
-                this.req_detail.update(cx, |d, cx| d.set_raw(req, cx));
+                this.req_detail.update(cx, |d, cx| d.set_message(req, Some(id), cx));
                 this.resp_detail.update(cx, |d, cx| match resp {
-                    Some(bytes) => d.set_raw(bytes, cx),
+                    Some(bytes) => d.set_message(bytes, Some(id), cx),
                     None => d.clear(cx),
                 });
                 cx.notify();

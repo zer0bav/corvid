@@ -7,7 +7,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use corvid_core::http;
 
+use crate::ai_ui::{self, AskAi, AskKind};
 use crate::theme::{self, c};
+use crate::ui;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -40,19 +42,28 @@ pub struct MessageDetail {
     tab: Tab,
     editor: Entity<EditorState>,
     dirty: bool,
+    /// The stored request this message belongs to, when known (for the AI actions).
+    request_id: Option<i64>,
 }
 
 impl MessageDetail {
     pub fn new(is_request: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(|cx| EditorState::new(window, cx).line_number(true).soft_wrap(true).searchable(true));
-        MessageDetail { is_request, raw: Vec::new(), tab: Tab::Raw, editor, dirty: false }
+        MessageDetail { is_request, raw: Vec::new(), tab: Tab::Raw, editor, dirty: false, request_id: None }
     }
 
     /// Replace the message bytes; the current tab re-renders on the next frame.
     pub fn set_raw(&mut self, raw: Vec<u8>, cx: &mut Context<Self>) {
         self.raw = raw;
+        self.request_id = None;
         self.dirty = true;
         cx.notify();
+    }
+
+    /// Like [`set_raw`](Self::set_raw), for a message of stored request `id`.
+    pub fn set_message(&mut self, raw: Vec<u8>, id: Option<i64>, cx: &mut Context<Self>) {
+        self.set_raw(raw, cx);
+        self.request_id = id;
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
@@ -99,9 +110,29 @@ impl MessageDetail {
         self.editor.update(cx, |e, cx| e.set_value(text, window, cx));
     }
 
+    /// "Explain", "Find vulns", "Suggest payloads": open the AI panel with this
+    /// message's request attached.
+    fn ask(&self, kind: AskKind, window: &mut Window, cx: &mut App) {
+        let raw = if self.request_id.is_none() && self.is_request { Some(String::from_utf8_lossy(&self.raw).into_owned()) } else { None };
+        let label = if self.is_request { ai_ui::raw_label(&self.raw) } else { String::new() };
+        window.dispatch_action(Box::new(AskAi { request_id: self.request_id, raw, label, kind }), cx);
+    }
+
+    fn ai_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ready = ai_ui::ready(cx);
+        h_flex().gap_1().items_center().children(AskKind::ALL.into_iter().enumerate().map(|(i, kind)| {
+            let label = if kind == AskKind::SuggestPayloads { "Payloads" } else { kind.label() };
+            ai_ui::ai_button(("detail-ai", i), label, ready)
+                .tooltip(ui::tip(if ready { kind.tooltip() } else { ai_ui::NOT_CONFIGURED }))
+                .when(ready, |el| el.on_click(cx.listener(move |this, _, window, cx| this.ask(kind, window, cx))))
+        }))
+    }
+
     fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.tab;
-        h_flex().gap_1().px_2().py_1().bg(c(theme::BG_1)).border_b_1().border_color(c(theme::LINE)).children(Tab::ALL.iter().map(|&t| {
+        // AI actions need a request: this one, or the response's stored request.
+        let ai = !self.raw.is_empty() && (self.is_request || self.request_id.is_some());
+        h_flex().gap_1().px_2().py_1().items_center().bg(c(theme::BG_1)).border_b_1().border_color(c(theme::LINE)).children(Tab::ALL.iter().map(|&t| {
             let active = t == current;
             Button::new(SharedString::from(t.label()))
                 .label(t.label())
@@ -114,6 +145,7 @@ impl MessageDetail {
                     cx.notify();
                 }))
         }))
+        .when(ai, |el| el.child(div().flex_1()).child(self.ai_row(cx)))
     }
 }
 
