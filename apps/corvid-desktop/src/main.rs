@@ -79,6 +79,10 @@ fn main() {
             KeyBinding::new("escape", app::Dismiss, Some("corvid && !Input")),
             KeyBinding::new("down", app::SelectNext, Some("corvid && !Input")),
             KeyBinding::new("up", app::SelectPrev, Some("corvid && !Input")),
+            // Intercept, outside the editor: F forwards, D drops, R copies to Replay.
+            KeyBinding::new("f", pages::intercept::InterceptForward, Some("Intercept && !Input")),
+            KeyBinding::new("d", pages::intercept::InterceptDrop, Some("Intercept && !Input")),
+            KeyBinding::new("r", app::SendSelectedToReplay, Some("Intercept && !Input")),
             // Sitemap tree: arrows move, open and close nodes.
             KeyBinding::new("up", pages::sitemap::TreeUp, Some("Sitemap && !Input")),
             KeyBinding::new("down", pages::sitemap::TreeDown, Some("Sitemap && !Input")),
