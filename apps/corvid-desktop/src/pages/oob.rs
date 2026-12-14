@@ -1,14 +1,14 @@
 //! OOB interaction client: configure the DNS/HTTP listeners, generate payloads,
 //! and watch interactions arrive live. Correlation ties each hit to its payload id.
 
+use corvid_service::oob::OobConfig;
+use corvid_store::OobInteractionRow;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gpui_kit::assets::IconName;
-use corvid_service::oob::OobConfig;
-use corvid_store::OobInteractionRow;
 
 use crate::app::recv;
 use crate::backend::BackendHandle;
@@ -32,10 +32,16 @@ pub struct OobPage {
 
 impl OobPage {
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let domain = cx.new(|cx| InputState::new(window, cx).placeholder("oob domain, e.g. oob.example.com"));
-        let public_ip = cx.new(|cx| InputState::new(window, cx).placeholder("A-record IP, e.g. 203.0.113.10"));
-        let dns_listen = cx.new(|cx| InputState::new(window, cx).placeholder(corvid_service::oob::DEFAULT_DNS_LISTEN));
-        let http_listen = cx.new(|cx| InputState::new(window, cx).placeholder(corvid_service::oob::DEFAULT_HTTP_LISTEN));
+        let domain = cx
+            .new(|cx| InputState::new(window, cx).placeholder("oob domain, e.g. oob.example.com"));
+        let public_ip =
+            cx.new(|cx| InputState::new(window, cx).placeholder("A-record IP, e.g. 203.0.113.10"));
+        let dns_listen = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(corvid_service::oob::DEFAULT_DNS_LISTEN)
+        });
+        let http_listen = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(corvid_service::oob::DEFAULT_HTTP_LISTEN)
+        });
         let mut this = OobPage {
             backend,
             cfg: OobConfig::default(),
@@ -65,7 +71,12 @@ impl OobPage {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
                 if let Ok((cfg, running)) = r {
-                    this.pending_fill = Some((cfg.domain.clone(), cfg.public_ip.clone(), cfg.dns_listen.clone(), cfg.http_listen.clone()));
+                    this.pending_fill = Some((
+                        cfg.domain.clone(),
+                        cfg.public_ip.clone(),
+                        cfg.dns_listen.clone(),
+                        cfg.http_listen.clone(),
+                    ));
                     this.cfg = cfg;
                     this.running = running;
                 }
@@ -77,7 +88,11 @@ impl OobPage {
 
     fn reload_interactions(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.oob_interactions(None, 200).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.oob_interactions(None, 200)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -95,11 +110,15 @@ impl OobPage {
         cx.spawn(async move |this, cx| {
             while let Ok(ev) = recv(&mut rx).await {
                 let r = match ev {
-                    corvid_service::ServiceEvent::OobConfigChanged => this.update(cx, |this, cx| {
-                        this.reload_config(cx);
-                        this.reload_interactions(cx);
-                    }),
-                    corvid_service::ServiceEvent::OobInteraction { .. } => this.update(cx, |this, cx| this.reload_interactions(cx)),
+                    corvid_service::ServiceEvent::OobConfigChanged => {
+                        this.update(cx, |this, cx| {
+                            this.reload_config(cx);
+                            this.reload_interactions(cx);
+                        })
+                    }
+                    corvid_service::ServiceEvent::OobInteraction { .. } => {
+                        this.update(cx, |this, cx| this.reload_interactions(cx))
+                    }
                     _ => continue,
                 };
                 if r.is_err() {
@@ -119,7 +138,9 @@ impl OobPage {
             http_listen: self.http_listen.read(cx).value().trim().to_string(),
         };
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.set_oob_config(cfg).await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.set_oob_config(cfg).await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -142,7 +163,12 @@ impl OobPage {
 
     fn generate(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.new_oob_payload().await.map(|p| p.payload).map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.new_oob_payload()
+                .await
+                .map(|p| p.payload)
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -161,7 +187,11 @@ impl OobPage {
 
     fn clear(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.clear_oob_interactions(None).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.clear_oob_interactions(None)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let _ = fut.await;
             let _ = this.update(cx, |this, cx| this.reload_interactions(cx));
@@ -170,17 +200,32 @@ impl OobPage {
     }
 
     fn interaction_row(&self, i: &OobInteractionRow) -> impl IntoElement {
-        let (label, color) = if i.kind == "dns" { ("DNS", theme::ACCENT) } else { ("HTTP", theme::OK) };
+        let (label, color) = if i.kind == "dns" {
+            ("DNS", theme::ACCENT)
+        } else {
+            ("HTTP", theme::OK)
+        };
         h_flex()
             .px_3()
             .py_2()
             .gap_3()
             .items_center()
             .border_b_1()
-            .border_color(c(theme::LINE))
+            .border_color(c(theme::LINE_SOFT))
             .child(ui::tag(label, c(color)))
-            .child(div().min_w(px(280.)).font_weight(FontWeight::MEDIUM).child(i.hostname.clone()))
-            .child(div().flex_1().min_w_0().text_color(c(theme::FG_DIM)).child(i.detail.clone()))
+            .child(
+                div()
+                    .min_w(px(280.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(i.hostname.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(c(theme::FG_DIM))
+                    .child(i.detail.clone()),
+            )
             .child(ui::caption(i.remote_addr.clone()))
             .child(ui::caption(i.created_at.clone()))
     }
@@ -190,14 +235,20 @@ impl Render for OobPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some((d, ip, dns, http)) = self.pending_fill.take() {
             self.domain.update(cx, |s, cx| s.set_value(d, window, cx));
-            self.public_ip.update(cx, |s, cx| s.set_value(ip, window, cx));
-            self.dns_listen.update(cx, |s, cx| s.set_value(dns, window, cx));
-            self.http_listen.update(cx, |s, cx| s.set_value(http, window, cx));
+            self.public_ip
+                .update(cx, |s, cx| s.set_value(ip, window, cx));
+            self.dns_listen
+                .update(cx, |s, cx| s.set_value(dns, window, cx));
+            self.http_listen
+                .update(cx, |s, cx| s.set_value(http, window, cx));
         }
         let enabled = self.cfg.enabled;
         let status = match (enabled, self.running) {
             (true, true) => ("Listeners running".to_string(), theme::OK),
-            (true, false) => ("Enabled, but a listener failed to bind (check addresses/permissions).".to_string(), theme::ERR),
+            (true, false) => (
+                "Enabled, but a listener failed to bind (check addresses/permissions).".to_string(),
+                theme::ERR,
+            ),
             (false, _) => ("Disabled.".to_string(), theme::FG_FAINT),
         };
         let count = self.interactions.len();
@@ -267,15 +318,17 @@ impl Render for OobPage {
                                 ),
                         )
                     })
-                    .when_some(self.error.clone(), |d, e| d.child(div().text_color(c(theme::ERR)).child(e))),
             )
+            .child(ui::error_banner(&self.error))
             .child(ui::section_with(
                 format!("Interactions ({count})"),
                 h_flex()
                     .gap_1()
                     .child(Button::new("oob-refresh").ghost().xsmall().icon(IconName::RefreshCw).label("Refresh").on_click(cx.listener(|this, _, _, cx| this.reload_interactions(cx))))
                     .when(count > 0, |d| {
-                        d.child(Button::new("oob-clear").ghost().xsmall().icon(IconName::Trash).label("Clear").on_click(cx.listener(|this, _, _, cx| this.clear(cx))))
+                        d.child(Button::new("oob-clear").ghost().xsmall().icon(IconName::Trash).label("Clear").on_click(cx.listener(|_, _, window, cx| {
+                            ui::confirm(window, cx, "Clear interactions?", "Every captured DNS and HTTP callback will be removed from the list.", "Clear", |this, _, cx| this.clear(cx));
+                        })))
                     }),
             ))
             .when(count == 0, |d| {

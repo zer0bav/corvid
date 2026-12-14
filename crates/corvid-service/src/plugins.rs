@@ -71,7 +71,8 @@ pub struct PluginManifest {
 impl PluginManifest {
     /// Parse a manifest from JSON and validate it enough to install.
     pub fn parse(json: &str) -> Result<Self> {
-        let m: PluginManifest = serde_json::from_str(json).map_err(|e| Error::Invalid(format!("invalid manifest: {e}")))?;
+        let m: PluginManifest = serde_json::from_str(json)
+            .map_err(|e| Error::Invalid(format!("invalid manifest: {e}")))?;
         m.validate()?;
         Ok(m)
     }
@@ -93,7 +94,10 @@ impl PluginManifest {
             }
             let kind = p.kind.to_ascii_lowercase();
             if kind != "backend" && kind != "frontend" {
-                return Err(Error::Invalid(format!("plugin {:?} has unknown kind {:?}", p.id, p.kind)));
+                return Err(Error::Invalid(format!(
+                    "plugin {:?} has unknown kind {:?}",
+                    p.id, p.kind
+                )));
             }
         }
         Ok(())
@@ -109,7 +113,11 @@ impl PluginManifest {
             .into_iter()
             .map(|p| {
                 let kind = p.kind.to_ascii_lowercase();
-                let runtime = if kind == "backend" { Some(p.runtime.unwrap_or_else(|| "JAVASCRIPT".into())) } else { None };
+                let runtime = if kind == "backend" {
+                    Some(p.runtime.unwrap_or_else(|| "JAVASCRIPT".into()))
+                } else {
+                    None
+                };
                 NewPlugin {
                     manifest_id: p.id,
                     name: p.name,
@@ -151,7 +159,11 @@ impl Service {
     }
 
     /// Install a package from a manifest JSON string. `origin` is `STORE`, `URL` or `FILE`.
-    pub async fn install_plugin_package(&self, manifest_json: &str, origin: &str) -> Result<PluginPackageRow> {
+    pub async fn install_plugin_package(
+        &self,
+        manifest_json: &str,
+        origin: &str,
+    ) -> Result<PluginPackageRow> {
         let manifest = PluginManifest::parse(manifest_json)?;
         let pkg = manifest.into_new_package(origin);
         let row = self.workspace.install_plugin_package(&pkg).await?;
@@ -209,7 +221,10 @@ mod tests {
         assert!(PluginManifest::parse("{not json").is_err());
         assert!(PluginManifest::parse(r#"{"id":"","version":"1"}"#).is_err());
         assert!(PluginManifest::parse(r#"{"id":"x","version":""}"#).is_err());
-        assert!(PluginManifest::parse(r#"{"id":"x","version":"1","plugins":[{"id":"a","kind":"weird"}]}"#).is_err());
+        assert!(PluginManifest::parse(
+            r#"{"id":"x","version":"1","plugins":[{"id":"a","kind":"weird"}]}"#
+        )
+        .is_err());
         assert!(PluginManifest::parse(r#"{"id":"x","version":"1","plugins":[{"id":"a","kind":"backend"},{"id":"a","kind":"frontend"}]}"#).is_err());
     }
 }

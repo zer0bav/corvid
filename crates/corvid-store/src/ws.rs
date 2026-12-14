@@ -79,7 +79,8 @@ fn map_stream(row: &SqliteRow) -> Result<StreamRow> {
     })
 }
 
-const MSG_COLS: &str = "id, stream_id, direction, format, length, raw_id, alteration, edited, created_at";
+const MSG_COLS: &str =
+    "id, stream_id, direction, format, length, raw_id, alteration, edited, created_at";
 
 fn map_message(row: &SqliteRow) -> Result<StreamMessageRow> {
     Ok(StreamMessageRow {
@@ -162,15 +163,19 @@ impl Project {
     }
 
     pub async fn stream(&self, id: i64) -> Result<Option<StreamRow>> {
-        let row = sqlx::query(AssertSqlSafe(format!("SELECT {STREAM_COLS} FROM streams WHERE id = ?")))
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?;
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {STREAM_COLS} FROM streams WHERE id = ?"
+        )))
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
         row.as_ref().map(map_stream).transpose()
     }
 
     pub async fn streams(&self, args: &PageArgs) -> Result<Page<StreamRow>> {
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM streams").fetch_one(&self.pool).await?;
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM streams")
+            .fetch_one(&self.pool)
+            .await?;
         let (start, limit) = window(args, count)?;
         let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT {STREAM_COLS} FROM streams ORDER BY id ASC LIMIT ? OFFSET ?"
@@ -185,12 +190,21 @@ impl Project {
             .map(|(i, r)| map_stream(r).map(|s| (Cursor::from_id(start + i as i64).encode(), s)))
             .collect::<Result<Vec<_>>>()?;
         let end = start + items.len() as i64;
-        Ok(Page { items, has_next_page: end < count, has_previous_page: start > 0, count })
+        Ok(Page {
+            items,
+            has_next_page: end < count,
+            has_previous_page: start > 0,
+            count,
+        })
     }
 
     /// Load a stream's messages together with their payloads in one query, for
     /// in-memory filtering (StreamQL). Capped; ordered oldest-first.
-    pub async fn stream_messages_with_payloads(&self, stream_id: i64, limit: i64) -> Result<Vec<(StreamMessageRow, Vec<u8>)>> {
+    pub async fn stream_messages_with_payloads(
+        &self,
+        stream_id: i64,
+        limit: i64,
+    ) -> Result<Vec<(StreamMessageRow, Vec<u8>)>> {
         let rows = sqlx::query(
             "SELECT m.id AS id, m.stream_id AS stream_id, m.direction AS direction, m.format AS format, \
                     m.length AS length, m.raw_id AS raw_id, m.alteration AS alteration, m.edited AS edited, \
@@ -212,18 +226,25 @@ impl Project {
     }
 
     pub async fn stream_message(&self, id: i64) -> Result<Option<StreamMessageRow>> {
-        let row = sqlx::query(AssertSqlSafe(format!("SELECT {MSG_COLS} FROM stream_messages WHERE id = ?")))
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?;
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {MSG_COLS} FROM stream_messages WHERE id = ?"
+        )))
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
         row.as_ref().map(map_message).transpose()
     }
 
-    pub async fn stream_messages(&self, stream_id: i64, args: &PageArgs) -> Result<Page<StreamMessageRow>> {
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM stream_messages WHERE stream_id = ?")
-            .bind(stream_id)
-            .fetch_one(&self.pool)
-            .await?;
+    pub async fn stream_messages(
+        &self,
+        stream_id: i64,
+        args: &PageArgs,
+    ) -> Result<Page<StreamMessageRow>> {
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM stream_messages WHERE stream_id = ?")
+                .bind(stream_id)
+                .fetch_one(&self.pool)
+                .await?;
         let (start, limit) = window(args, count)?;
         let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT {MSG_COLS} FROM stream_messages WHERE stream_id = ? ORDER BY id ASC LIMIT ? OFFSET ?"
@@ -239,6 +260,11 @@ impl Project {
             .map(|(i, r)| map_message(r).map(|m| (Cursor::from_id(start + i as i64).encode(), m)))
             .collect::<Result<Vec<_>>>()?;
         let end = start + items.len() as i64;
-        Ok(Page { items, has_next_page: end < count, has_previous_page: start > 0, count })
+        Ok(Page {
+            items,
+            has_next_page: end < count,
+            has_previous_page: start > 0,
+            count,
+        })
     }
 }

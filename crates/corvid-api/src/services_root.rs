@@ -63,7 +63,8 @@ impl ServicesQuery {
             last: last.map(|n| n as i64),
             after,
             before,
-            reporter: filter.and_then(|f| f.reporter),
+            reporter: filter.as_ref().and_then(|f| f.reporter.clone()),
+            severity: filter.and_then(|f| f.severity),
             order: order.as_ref().map(|o| match o.by {
                 FindingOrderBy::Id => corvid_store::FindingOrder::Id,
                 FindingOrderBy::Title => corvid_store::FindingOrder::Title,
@@ -88,7 +89,8 @@ impl ServicesQuery {
         let project = project(ctx).await?;
         let args = corvid_store::FindingArgs {
             first: limit.map(|n| n as i64),
-            reporter: filter.and_then(|f| f.reporter),
+            reporter: filter.as_ref().and_then(|f| f.reporter.clone()),
+            severity: filter.and_then(|f| f.severity),
             offset: offset.map(|n| n as i64),
             ..Default::default()
         };
@@ -264,6 +266,46 @@ impl ServicesQuery {
     async fn ai_config(&self, ctx: &Context<'_>) -> Result<AiClientConfig> {
         let cfg = service(ctx).ai_config().await.map_err(svc)?;
         Ok(AiClientConfig::build(&cfg))
+    }
+    /// Provider presets (`openai`, `anthropic`, `ollama`) with their default base URL and model.
+    async fn ai_provider_presets(&self) -> Vec<AiProviderPreset> {
+        corvid_service::ai::PRESETS.iter().map(|(p, b, m)| AiProviderPreset { provider: p.to_string(), base_url: b.to_string(), model: m.to_string() }).collect()
+    }
+    /// Models offered by the configured endpoint, or by `provider`/`baseUrl` when given
+    /// (the stored key is only used if the host is unchanged).
+    async fn ai_models(&self, ctx: &Context<'_>, provider: Option<String>, #[graphql(name = "baseUrl")] base_url: Option<String>) -> Result<Vec<String>> {
+        let svc_ref = service(ctx);
+        let mut cfg = svc_ref.ai_config().await.map_err(svc)?;
+        if provider.is_some() || base_url.is_some() {
+            let current = cfg.clone();
+            if let Some(p) = provider {
+                cfg.provider = p;
+            }
+            if let Some(b) = base_url {
+                cfg.api_key = corvid_service::ai::carry_api_key(&current, &b, None);
+                cfg.base_url = b;
+            }
+        }
+        svc_ref.ai_models_for(&cfg).await.map_err(svc)
+    }
+    /// Token usage of the current project.
+    async fn ai_usage(&self, ctx: &Context<'_>) -> Result<AiUsage> {
+        let t = service(ctx).ai_usage().await.map_err(svc)?;
+        Ok(AiUsage::build(&t))
+    }
+    /// Saved conversations, newest first (without messages).
+    async fn ai_conversations(&self, ctx: &Context<'_>) -> Result<Vec<AiConversation>> {
+        let rows = service(ctx).ai_conversations().await.map_err(svc)?;
+        Ok(rows.iter().map(|c| AiConversation::build(c, &[])).collect())
+    }
+    async fn ai_conversation(&self, ctx: &Context<'_>, id: ID) -> Result<Option<AiConversation>> {
+        let c = service(ctx).ai_conversation(parse_id(&id)?).await.map_err(svc)?;
+        Ok(c.map(|c| AiConversation::build(&c.info, &c.messages)))
+    }
+    /// The findings report in Markdown, without a model (all visible findings when `findingIds` is null).
+    async fn findings_report_markdown(&self, ctx: &Context<'_>, #[graphql(name = "findingIds")] finding_ids: Option<Vec<ID>>) -> Result<String> {
+        let ids = finding_ids.map(|v| v.iter().map(parse_id).collect::<Result<Vec<_>>>()).transpose()?;
+        service(ctx).findings_report(ids.as_deref()).await.map_err(svc)
     }
     async fn dns_overrides(&self, ctx: &Context<'_>) -> Result<DnsOverrides> {
         let cfg = service(ctx).dns_overrides().await.map_err(svc)?;
@@ -469,6 +511,24 @@ impl ServicesMutation {
         let project = project(ctx).await?;
         let f = service(ctx).update_finding(parse_id(&id)?, input.title.as_deref(), input.description.as_deref(), input.hidden).await.map_err(svc)?;
         Ok(UpdateFindingPayload { finding: f.map(|f| Finding(f, project)) })
+    }
+    async fn update_finding_triage(&self, ctx: &Context<'_>, id: ID, severity: Option<String>, status: Option<String>) -> Result<UpdateFindingPayload> {
+        let project = project(ctx).await?;
+        let f = service(ctx).set_finding_triage(parse_id(&id)?, severity.as_deref(), status.as_deref()).await.map_err(svc)?;
+        Ok(UpdateFindingPayload { finding: f.map(|f| Finding(f, project)) })
+    }
+    /// Export requests (optionally narrowed by an HTTPQL filter) as HAR 1.2 JSON.
+    async fn export_har(&self, ctx: &Context<'_>, filter: Option<String>) -> Result<ExportHarPayload> {
+        let (content, count) = service(ctx).export_har(filter.as_deref(), None).await.map_err(svc)?;
+        Ok(ExportHarPayload { filename: "corvid.har".into(), content, count: count as i32 })
+    }
+    /// Import a HAR file into the project history.
+    async fn import_har(&self, ctx: &Context<'_>, file: async_graphql::Upload) -> Result<ImportHarPayload> {
+        let mut content = file.value(ctx)?.content;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut content, &mut bytes).map_err(|e| async_graphql::Error::new(e.to_string()))?;
+        let imported = service(ctx).import_har(&bytes).await.map_err(svc)?;
+        Ok(ImportHarPayload { imported: imported as i32 })
     }
     async fn export_findings(&self, _ctx: &Context<'_>, _input: ExportFindingsInput) -> Result<ExportFindingsPayload> {
         Ok(ExportFindingsPayload { export: Some(DataExportOnDemand { id: gid(0) }), error: None })
@@ -837,7 +897,7 @@ impl ServicesMutation {
     async fn set_ai_config(&self, ctx: &Context<'_>, input: SetAiConfigInput) -> Result<SetAiConfigPayload> {
         let svc_ref = service(ctx);
         let current = svc_ref.ai_config().await.map_err(svc)?;
-        let cfg = svc_ref.set_ai_config(input.merge(&current)).await.map_err(svc)?;
+        let cfg = svc_ref.set_ai_config(input.merge(&current)?).await.map_err(svc)?;
         Ok(SetAiConfigPayload { config: Some(AiClientConfig::build(&cfg)) })
     }
     async fn ai_chat(&self, ctx: &Context<'_>, messages: Vec<AiMessageInput>) -> Result<AiReplyPayload> {
@@ -857,6 +917,63 @@ impl ServicesMutation {
         let rid = request_id.map(|i| parse_id(&i)).transpose()?;
         let reply = service(ctx).ai_ask(question, rid).await.map_err(svc)?;
         Ok(AiReplyPayload { reply })
+    }
+    async fn reset_ai_usage(&self, ctx: &Context<'_>) -> Result<ResetAiUsagePayload> {
+        service(ctx).reset_ai_usage().await.map_err(svc)?;
+        Ok(ResetAiUsagePayload { success: true })
+    }
+    /// `kind`: `chat` (default) or `agent`.
+    async fn create_ai_conversation(&self, ctx: &Context<'_>, title: Option<String>, kind: Option<String>) -> Result<AiConversationPayload> {
+        let c = service(ctx).create_ai_conversation(title.as_deref().unwrap_or(""), kind.as_deref().unwrap_or("chat")).await.map_err(svc)?;
+        Ok(AiConversationPayload { conversation: Some(AiConversation::build(&c, &[])) })
+    }
+    /// `role`: system, user, assistant or tool. `toolCalls`: JSON text.
+    async fn append_ai_message(
+        &self,
+        ctx: &Context<'_>,
+        #[graphql(name = "conversationId")] conversation_id: ID,
+        role: String,
+        content: String,
+        #[graphql(name = "toolCalls")] tool_calls: Option<String>,
+    ) -> Result<AppendAiMessagePayload> {
+        let m = service(ctx).append_ai_message(parse_id(&conversation_id)?, &role, &content, tool_calls.as_deref()).await.map_err(svc)?;
+        Ok(AppendAiMessagePayload { message: Some(AiConversationMessage::build(&m)) })
+    }
+    async fn rename_ai_conversation(&self, ctx: &Context<'_>, id: ID, title: String) -> Result<AiConversationPayload> {
+        let c = service(ctx).rename_ai_conversation(parse_id(&id)?, &title).await.map_err(svc)?;
+        Ok(AiConversationPayload { conversation: Some(AiConversation::build(&c, &[])) })
+    }
+    async fn delete_ai_conversation(&self, ctx: &Context<'_>, id: ID) -> Result<DeleteAiConversationPayload> {
+        let ok = service(ctx).delete_ai_conversation(parse_id(&id)?).await.map_err(svc)?;
+        Ok(DeleteAiConversationPayload { deleted_id: ok.then_some(id) })
+    }
+    /// Natural-language question → HTTPQL (validated by the parser, one retry).
+    async fn ai_suggest_httpql(&self, ctx: &Context<'_>, question: String) -> Result<AiSuggestHttpqlPayload> {
+        let query = service(ctx).ai_suggest_httpql(&question).await.map_err(svc)?;
+        Ok(AiSuggestHttpqlPayload { query })
+    }
+    /// Description → a validated match & replace rule (JSON). Not saved.
+    async fn ai_suggest_tamper_rule(&self, ctx: &Context<'_>, description: String) -> Result<AiSuggestTamperRulePayload> {
+        let rule = service(ctx).ai_suggest_tamper_rule(&description).await.map_err(svc)?;
+        Ok(AiSuggestTamperRulePayload { rule: rule.to_string() })
+    }
+    /// Severity and false-positive estimates; findings are not modified.
+    async fn ai_triage_findings(&self, ctx: &Context<'_>, ids: Vec<ID>) -> Result<AiTriageFindingsPayload> {
+        let ids = ids.iter().map(parse_id).collect::<Result<Vec<_>>>()?;
+        let t = service(ctx).ai_triage_findings(&ids).await.map_err(svc)?;
+        Ok(AiTriageFindingsPayload {
+            triage: t
+                .into_iter()
+                .map(|x| AiFindingTriage { finding_id: gid(x.finding_id), severity: x.severity, false_positive_likelihood: x.false_positive_likelihood, rationale: x.rationale })
+                .collect(),
+        })
+    }
+    /// Markdown report over the findings (all visible ones when `findingIds` is null); the
+    /// plain report when the assistant is disabled.
+    async fn ai_report(&self, ctx: &Context<'_>, #[graphql(name = "findingIds")] finding_ids: Option<Vec<ID>>) -> Result<AiReportPayload> {
+        let ids = finding_ids.map(|v| v.iter().map(parse_id).collect::<Result<Vec<_>>>()).transpose()?;
+        let markdown = service(ctx).ai_report(ids.as_deref()).await.map_err(svc)?;
+        Ok(AiReportPayload { markdown })
     }
 
     // ---- WebSocket replay (Corvid extension) ----

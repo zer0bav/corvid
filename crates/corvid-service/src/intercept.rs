@@ -67,17 +67,31 @@ impl Queue {
     }
 
     pub fn list(&self) -> Vec<Pending> {
-        self.inner.lock().expect("intercept lock").1.iter().map(|(p, _)| p.clone()).collect()
+        self.inner
+            .lock()
+            .expect("intercept lock")
+            .1
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect()
     }
 
     pub fn get(&self, id: u64) -> Option<Pending> {
-        self.inner.lock().expect("intercept lock").1.iter().find(|(p, _)| p.id == id).map(|(p, _)| p.clone())
+        self.inner
+            .lock()
+            .expect("intercept lock")
+            .1
+            .iter()
+            .find(|(p, _)| p.id == id)
+            .map(|(p, _)| p.clone())
     }
 
     /// Resolve one message. Returns false when the id is unknown.
     pub fn resolve(&self, id: u64, d: Decision) -> bool {
         let mut g = self.inner.lock().expect("intercept lock");
-        let Some(pos) = g.1.iter().position(|(p, _)| p.id == id) else { return false };
+        let Some(pos) = g.1.iter().position(|(p, _)| p.id == id) else {
+            return false;
+        };
         let (_, tx) = g.1.remove(pos);
         if let Some(tx) = tx {
             let _ = tx.send(d);
@@ -97,7 +111,11 @@ impl Queue {
 
     /// Drop entries whose waiting connection went away.
     pub fn prune(&self) {
-        self.inner.lock().expect("intercept lock").1.retain(|(_, tx)| tx.as_ref().is_some_and(|t| !t.is_closed()));
+        self.inner
+            .lock()
+            .expect("intercept lock")
+            .1
+            .retain(|(_, tx)| tx.as_ref().is_some_and(|t| !t.is_closed()));
     }
 
     pub fn len(&self) -> usize {
@@ -114,7 +132,10 @@ const STATUS: &str = "intercept.status";
 
 impl Service {
     pub(crate) async fn intercept_options_of(&self, p: &Project) -> Result<InterceptOptions> {
-        Ok(p.kv_json(OPTIONS).await?.unwrap_or(InterceptOptions { request_enabled: true, ..Default::default() }))
+        Ok(p.kv_json(OPTIONS).await?.unwrap_or(InterceptOptions {
+            request_enabled: true,
+            ..Default::default()
+        }))
     }
 
     pub async fn intercept_options(&self) -> Result<InterceptOptions> {
@@ -123,7 +144,10 @@ impl Service {
     }
 
     pub async fn set_intercept_options(&self, o: InterceptOptions) -> Result<InterceptOptions> {
-        for f in [&o.request_filter, &o.response_filter].into_iter().flatten() {
+        for f in [&o.request_filter, &o.response_filter]
+            .into_iter()
+            .flatten()
+        {
             corvid_httpql::parse(f)?;
         }
         self.project().await?.kv_set_json(OPTIONS, &o).await?;
@@ -138,20 +162,39 @@ impl Service {
     }
 
     pub async fn set_intercept_running(&self, running: bool) -> Result<()> {
-        self.project().await?.kv_set(STATUS, Some(if running { "RUNNING" } else { "PAUSED" })).await?;
+        self.project()
+            .await?
+            .kv_set(STATUS, Some(if running { "RUNNING" } else { "PAUSED" }))
+            .await?;
+        // Invalidate before releasing the queue: a message being held concurrently
+        // re-checks the (fresh) status after queuing and releases itself if paused.
+        self.invalidate();
         if !running {
             self.intercept.forward_all();
             self.emit(ServiceEvent::InterceptQueueChanged);
         }
-        self.invalidate();
         self.emit(ServiceEvent::InterceptOptionsChanged);
         Ok(())
     }
 
-    pub fn forward_intercept(&self, id: u64, raw: Option<Vec<u8>>, update_content_length: bool) -> bool {
+    pub fn forward_intercept(
+        &self,
+        id: u64,
+        raw: Option<Vec<u8>>,
+        update_content_length: bool,
+    ) -> bool {
         // Content-Length only means something for HTTP messages.
-        let http = self.intercept.get(id).is_some_and(|p| p.kind != Kind::StreamWs);
-        let raw = raw.map(|r| if update_content_length && http { corvid_core::http::fix_content_length(&r) } else { r });
+        let http = self
+            .intercept
+            .get(id)
+            .is_some_and(|p| p.kind != Kind::StreamWs);
+        let raw = raw.map(|r| {
+            if update_content_length && http {
+                corvid_core::http::fix_content_length(&r)
+            } else {
+                r
+            }
+        });
         let ok = self.intercept.resolve(id, Decision::Forward(raw));
         self.emit(ServiceEvent::InterceptQueueChanged);
         ok
@@ -174,7 +217,11 @@ mod tests {
         let p = Pending {
             id: 0,
             kind: Kind::Request,
-            target: Target { host: "h".into(), port: 80, tls: false },
+            target: Target {
+                host: "h".into(),
+                port: 80,
+                tls: false,
+            },
             raw: b"GET / HTTP/1.1\r\n\r\n".to_vec(),
             request_raw: None,
             request_id: None,

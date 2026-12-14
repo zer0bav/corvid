@@ -18,14 +18,22 @@ impl Service {
     /// Create or replace a hosted file by name.
     pub async fn create_hosted_file(&self, name: &str, content: &[u8]) -> Result<HostedFileRow> {
         let now = format_date(&Utc::now());
-        let row = self.project().await?.upsert_hosted_file(name, content, &now).await?;
+        let row = self
+            .project()
+            .await?
+            .upsert_hosted_file(name, content, &now)
+            .await?;
         self.emit(ServiceEvent::HostedFilesChanged);
         Ok(row)
     }
 
     pub async fn rename_hosted_file(&self, id: i64, name: &str) -> Result<Option<HostedFileRow>> {
         let now = format_date(&Utc::now());
-        let row = self.project().await?.rename_hosted_file(id, name, &now).await?;
+        let row = self
+            .project()
+            .await?
+            .rename_hosted_file(id, name, &now)
+            .await?;
         if row.is_some() {
             self.emit(ServiceEvent::HostedFilesChanged);
         }
@@ -43,7 +51,9 @@ impl Service {
     /// The raw bytes a hosted file name serves, for the proxy's `/files/<name>` route.
     pub async fn hosted_file_content(&self, name: &str) -> Result<Option<Vec<u8>>> {
         let project = self.project().await?;
-        let Some(row) = project.hosted_file_by_name(name).await? else { return Ok(None) };
+        let Some(row) = project.hosted_file_by_name(name).await? else {
+            return Ok(None);
+        };
         Ok(Some(project.raw(row.content_id).await?))
     }
 }

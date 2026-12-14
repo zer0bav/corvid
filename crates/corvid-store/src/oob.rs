@@ -60,26 +60,45 @@ impl Workspace {
     }
 
     /// Most recent interactions first, optionally filtered by `correlation`.
-    pub async fn oob_interactions(&self, correlation: Option<&str>, limit: i64) -> Result<Vec<OobInteractionRow>> {
+    pub async fn oob_interactions(
+        &self,
+        correlation: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<OobInteractionRow>> {
         let limit = limit.clamp(1, 1000);
-        let rows = match correlation {
-            Some(c) => {
-                sqlx::query("SELECT * FROM oob_interactions WHERE correlation = ? ORDER BY id DESC LIMIT ?")
-                    .bind(c)
-                    .bind(limit)
-                    .fetch_all(&self.pool)
-                    .await?
-            }
-            None => sqlx::query("SELECT * FROM oob_interactions ORDER BY id DESC LIMIT ?").bind(limit).fetch_all(&self.pool).await?,
-        };
+        let rows =
+            match correlation {
+                Some(c) => sqlx::query(
+                    "SELECT * FROM oob_interactions WHERE correlation = ? ORDER BY id DESC LIMIT ?",
+                )
+                .bind(c)
+                .bind(limit)
+                .fetch_all(&self.pool)
+                .await?,
+                None => {
+                    sqlx::query("SELECT * FROM oob_interactions ORDER BY id DESC LIMIT ?")
+                        .bind(limit)
+                        .fetch_all(&self.pool)
+                        .await?
+                }
+            };
         Ok(rows.iter().map(row).collect())
     }
 
     /// Delete all interactions (optionally only those for one `correlation`). Returns the count removed.
     pub async fn clear_oob_interactions(&self, correlation: Option<&str>) -> Result<u64> {
         let n = match correlation {
-            Some(c) => sqlx::query("DELETE FROM oob_interactions WHERE correlation = ?").bind(c).execute(&self.pool).await?,
-            None => sqlx::query("DELETE FROM oob_interactions").execute(&self.pool).await?,
+            Some(c) => {
+                sqlx::query("DELETE FROM oob_interactions WHERE correlation = ?")
+                    .bind(c)
+                    .execute(&self.pool)
+                    .await?
+            }
+            None => {
+                sqlx::query("DELETE FROM oob_interactions")
+                    .execute(&self.pool)
+                    .await?
+            }
         };
         Ok(n.rows_affected())
     }
@@ -106,7 +125,10 @@ mod tests {
             .unwrap();
         }
         assert_eq!(ws.oob_interactions(None, 100).await.unwrap().len(), 3);
-        assert_eq!(ws.oob_interactions(Some("abc"), 100).await.unwrap().len(), 2);
+        assert_eq!(
+            ws.oob_interactions(Some("abc"), 100).await.unwrap().len(),
+            2
+        );
         // Newest first.
         let all = ws.oob_interactions(None, 100).await.unwrap();
         assert_eq!(all[0].correlation, "xyz");

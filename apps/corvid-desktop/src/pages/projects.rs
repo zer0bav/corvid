@@ -1,15 +1,15 @@
 //! Projects: create, select, rename and delete.
 
+use corvid_store::ProjectInfo;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
-use gpui_kit::*;
-use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
-use corvid_store::ProjectInfo;
+use gpui_kit::*;
 
 use crate::backend::BackendHandle;
-use crate::theme::{self, c, ca};
+use crate::theme::{self, c};
 use crate::ui;
 
 /// Emitted after the selected project changes.
@@ -29,7 +29,14 @@ pub struct ProjectsPage {
 impl EventEmitter<ProjectChanged> for ProjectsPage {}
 
 fn dir_size(dir: &std::path::Path) -> u64 {
-    std::fs::read_dir(dir).map(|d| d.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()).unwrap_or(0)
+    std::fs::read_dir(dir)
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| e.metadata().ok())
+                .map(|m| m.len())
+                .sum()
+        })
+        .unwrap_or(0)
 }
 
 impl ProjectsPage {
@@ -48,7 +55,16 @@ impl ProjectsPage {
                 }
             }),
         ];
-        let mut this = ProjectsPage { backend, projects: vec![], current: None, new_name, rename, renaming: None, error: None, _subs: subs };
+        let mut this = ProjectsPage {
+            backend,
+            projects: vec![],
+            current: None,
+            new_name,
+            rename,
+            renaming: None,
+            error: None,
+            _subs: subs,
+        };
         this.load(cx);
         this
     }
@@ -100,14 +116,20 @@ impl ProjectsPage {
         if name.is_empty() {
             return;
         }
-        self.new_name.update(cx, |s, cx| s.set_value("", window, cx));
+        self.new_name
+            .update(cx, |s, cx| s.set_value("", window, cx));
         let ws = self.backend.server.workspace.clone();
         self.run(
             async move {
-                ws.create_project(&name, false).await.map(|_| ()).map_err(|e| match e {
-                    corvid_store::Error::Conflict(_) => format!("A project named \"{name}\" already exists"),
-                    e => e.to_string(),
-                })
+                ws.create_project(&name, false)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| match e {
+                        corvid_store::Error::Conflict(_) => {
+                            format!("A project named \"{name}\" already exists")
+                        }
+                        e => e.to_string(),
+                    })
             },
             false,
             cx,
@@ -116,26 +138,51 @@ impl ProjectsPage {
 
     fn select(&mut self, id: String, cx: &mut Context<Self>) {
         let ws = self.backend.server.workspace.clone();
-        self.run(async move { ws.select_project(&id).await.map(|_| ()).map_err(|e| e.to_string()) }, true, cx);
+        self.run(
+            async move {
+                ws.select_project(&id)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            },
+            true,
+            cx,
+        );
     }
 
     fn delete(&mut self, id: String, cx: &mut Context<Self>) {
         let ws = self.backend.server.workspace.clone();
-        self.run(async move { ws.delete_project(&id).await.map_err(|e| e.to_string()) }, false, cx);
+        self.run(
+            async move { ws.delete_project(&id).await.map_err(|e| e.to_string()) },
+            false,
+            cx,
+        );
     }
 
     fn start_rename(&mut self, p: &ProjectInfo, window: &mut Window, cx: &mut Context<Self>) {
         self.renaming = Some(p.id.clone());
         let name = p.name.clone();
-        self.rename.update(cx, |s, cx| s.set_value(name, window, cx));
+        self.rename
+            .update(cx, |s, cx| s.set_value(name, window, cx));
         cx.notify();
     }
 
     fn commit_rename(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.renaming.take() else { return };
+        let Some(id) = self.renaming.take() else {
+            return;
+        };
         let name = self.rename.read(cx).value().trim().to_string();
         let ws = self.backend.server.workspace.clone();
-        self.run(async move { ws.rename_project(&id, &name).await.map(|_| ()).map_err(|e| e.to_string()) }, true, cx);
+        self.run(
+            async move {
+                ws.rename_project(&id, &name)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            },
+            true,
+            cx,
+        );
     }
 }
 
@@ -150,8 +197,8 @@ impl Render for ProjectsPage {
                 .gap_3()
                 .items_center()
                 .border_b_1()
-                .border_color(c(theme::LINE))
-                .when(is_current, |d| d.bg(ca(theme::ACCENT, 0.10)))
+                .border_color(c(theme::LINE_SOFT))
+                .when(is_current, |d| d.bg(theme::selection()))
                 .child(ui::icon(IconName::FolderKanban, 14., if is_current { theme::ACCENT } else { theme::FG_DIM }))
                 .child(
                     div().flex_1().child(if self.renaming.as_deref() == Some(p.id.as_str()) {
@@ -175,24 +222,32 @@ impl Render for ProjectsPage {
                         })
                         .child(Button::new(("rename", i)).small().ghost().icon(IconName::Pencil).label("Rename").on_click(cx.listener(move |this, _, window, cx| this.start_rename(&id3, window, cx))))
                         .when(!is_current, |d| {
-                            d.child(Button::new(("delete", i)).xsmall().ghost().icon(IconName::Trash).tooltip("Delete project").on_click(cx.listener(move |this, _, _, cx| this.delete(id2.clone(), cx))))
+                            d.child(Button::new(("delete", i)).xsmall().ghost().icon(IconName::Trash).tooltip("Delete project").on_click(cx.listener(move |this, _, window, cx| {
+                                let id = id2.clone();
+                                let name = this.projects.iter().find(|(p, _)| p.id == id).map(|(p, _)| p.name.clone()).unwrap_or_default();
+                                ui::confirm(
+                                    window,
+                                    cx,
+                                    "Delete project?",
+                                    format!("\"{name}\" will be deleted with all of its history, replay sessions, findings and settings. This cannot be undone."),
+                                    "Delete project",
+                                    move |this, _, cx| this.delete(id.clone(), cx),
+                                );
+                            })))
                         }),
                 )
         });
+        let empty = self.projects.is_empty();
         v_flex()
             .size_full()
             .child(
-                h_flex()
-                    .p_2()
-                    .gap_2()
-                    .bg(c(theme::BG_1))
-                    .border_b_1()
-                    .border_color(c(theme::LINE))
-                    .child(div().w(px(280.)).child(Input::new(&self.new_name)))
-                    .child(Button::new("create").primary().icon(IconName::Plus).label("Create").on_click(cx.listener(|this, _, window, cx| this.create(window, cx))))
-                    .when_some(self.error.clone(), |d, e| d.child(div().text_color(c(theme::ERR)).child(e))),
+                ui::toolbar()
+                    .child(div().w(px(280.)).child(Input::new(&self.new_name).small()))
+                    .child(Button::new("create").primary().small().icon(IconName::Plus).label("Create").on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))),
             )
+            .child(ui::error_banner(&self.error))
             .child(ui::section_with("Projects", ui::caption(format!("{}", self.projects.len()))))
-            .child(v_flex().children(rows))
+            .when(empty, |d| d.child(div().flex_1().child(ui::empty_state(IconName::FolderKanban, "No projects yet", "Name a project above and press Create. Each project keeps its own history, replay sessions and findings."))))
+            .child(div().id("projects-list").flex_1().min_h_0().overflow_y_scroll().child(v_flex().children(rows)))
     }
 }

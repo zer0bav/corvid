@@ -24,13 +24,20 @@ pub struct InvisibleProxyConfig {
 
 impl Default for InvisibleProxyConfig {
     fn default() -> Self {
-        InvisibleProxyConfig { enabled: false, listen: "127.0.0.1:8081".to_string(), tls_port: 443, http_port: 80 }
+        InvisibleProxyConfig {
+            enabled: false,
+            listen: "127.0.0.1:8081".to_string(),
+            tls_port: 443,
+            http_port: 80,
+        }
     }
 }
 
 impl InvisibleProxyConfig {
     fn parse_listen(&self) -> Result<SocketAddr> {
-        self.listen.parse().map_err(|e| Error::Invalid(format!("invalid listen address {:?}: {e}", self.listen)))
+        self.listen
+            .parse()
+            .map_err(|e| Error::Invalid(format!("invalid listen address {:?}: {e}", self.listen)))
     }
 }
 
@@ -41,7 +48,10 @@ impl Service {
     }
 
     /// Persist a new configuration, apply it, and notify front ends.
-    pub async fn set_invisible_proxy_config(&self, cfg: InvisibleProxyConfig) -> Result<InvisibleProxyConfig> {
+    pub async fn set_invisible_proxy_config(
+        &self,
+        cfg: InvisibleProxyConfig,
+    ) -> Result<InvisibleProxyConfig> {
         cfg.parse_listen()?; // reject a bad address before storing
         self.workspace.kv_set_json(KEY, &cfg).await?;
         self.apply_invisible_proxy().await?;
@@ -55,9 +65,18 @@ impl Service {
         if cfg.enabled {
             let listen = cfg.parse_listen()?;
             self.proxy
-                .start_transparent(corvid_proxy::TransparentConfig { listen, tls_port: cfg.tls_port, http_port: cfg.http_port })
+                .start_transparent(corvid_proxy::TransparentConfig {
+                    listen,
+                    tls_port: cfg.tls_port,
+                    http_port: cfg.http_port,
+                })
                 .await
-                .map_err(|e| Error::Invalid(format!("cannot start invisible proxy on {}: {e}", cfg.listen)))?;
+                .map_err(|e| {
+                    Error::Invalid(format!(
+                        "cannot start invisible proxy on {}: {e}",
+                        cfg.listen
+                    ))
+                })?;
         } else {
             self.proxy.stop_transparent();
         }

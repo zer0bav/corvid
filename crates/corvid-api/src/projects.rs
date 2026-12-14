@@ -59,9 +59,21 @@ async fn to_gql(ctx: &Context<'_>, info: ProjectInfo) -> Project {
     let dir = st.workspace.data_dir.join("projects").join(&info.id);
     let size = match st.workspace.current().await {
         Some(p) if p.id == info.id => p.size(),
-        _ => std::fs::read_dir(&dir).map(|d| d.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()).unwrap_or(0),
+        _ => std::fs::read_dir(&dir)
+            .map(|d| {
+                d.flatten()
+                    .filter_map(|e| e.metadata().ok())
+                    .map(|m| m.len())
+                    .sum()
+            })
+            .unwrap_or(0),
     };
-    Project { path: dir.display().to_string(), size, version: st.version.clone(), info }
+    Project {
+        path: dir.display().to_string(),
+        size,
+        version: st.version.clone(),
+        info,
+    }
 }
 
 #[derive(SimpleObject)]
@@ -72,9 +84,14 @@ pub struct CurrentProject {
 
 async fn current(ctx: &Context<'_>) -> Result<Option<CurrentProject>> {
     let st = state(ctx);
-    let Some(p) = st.workspace.current().await else { return Ok(None) };
+    let Some(p) = st.workspace.current().await else {
+        return Ok(None);
+    };
     let info = st.workspace.project_info(&p.id).await.map_err(db)?;
-    Ok(Some(CurrentProject { project: to_gql(ctx, info).await, read_only: false }))
+    Ok(Some(CurrentProject {
+        project: to_gql(ctx, info).await,
+        read_only: false,
+    }))
 }
 
 #[derive(Default)]
@@ -130,12 +147,28 @@ pub struct ProjectsMutation;
 
 #[Object]
 impl ProjectsMutation {
-    async fn create_project(&self, ctx: &Context<'_>, input: CreateProjectInput) -> Result<CreateProjectPayload> {
-        match state(ctx).workspace.create_project(&input.name, input.temporary).await {
-            Ok(info) => Ok(CreateProjectPayload { project: Some(to_gql(ctx, info).await), error: None }),
+    async fn create_project(
+        &self,
+        ctx: &Context<'_>,
+        input: CreateProjectInput,
+    ) -> Result<CreateProjectPayload> {
+        match state(ctx)
+            .workspace
+            .create_project(&input.name, input.temporary)
+            .await
+        {
+            Ok(info) => Ok(CreateProjectPayload {
+                project: Some(to_gql(ctx, info).await),
+                error: None,
+            }),
             Err(corvid_store::Error::Conflict(_)) => Ok(CreateProjectPayload {
                 project: None,
-                error: Some(CreateProjectPayloadError::NameTakenUserError(NameTakenUserError { name: input.name, code: "NAME_TAKEN".into() })),
+                error: Some(CreateProjectPayloadError::NameTakenUserError(
+                    NameTakenUserError {
+                        name: input.name,
+                        code: "NAME_TAKEN".into(),
+                    },
+                )),
             }),
             Err(e) => Err(db(e)),
         }
@@ -143,40 +176,69 @@ impl ProjectsMutation {
 
     async fn select_project(&self, ctx: &Context<'_>, id: ID) -> Result<SelectProjectPayload> {
         match state(ctx).workspace.select_project(&id).await {
-            Ok(_) => Ok(SelectProjectPayload { current_project: current(ctx).await?, error: None }),
+            Ok(_) => Ok(SelectProjectPayload {
+                current_project: current(ctx).await?,
+                error: None,
+            }),
             Err(corvid_store::Error::NotFound) => Ok(SelectProjectPayload {
                 current_project: None,
-                error: Some(SelectProjectPayloadError::UnknownIdUserError(unknown_id(id.0))),
+                error: Some(SelectProjectPayloadError::UnknownIdUserError(unknown_id(
+                    id.0,
+                ))),
             }),
             Err(e) => Err(db(e)),
         }
     }
 
-    async fn rename_project(&self, ctx: &Context<'_>, id: ID, name: String) -> Result<RenameProjectPayload> {
+    async fn rename_project(
+        &self,
+        ctx: &Context<'_>,
+        id: ID,
+        name: String,
+    ) -> Result<RenameProjectPayload> {
         match state(ctx).workspace.rename_project(&id, &name).await {
-            Ok(info) => Ok(RenameProjectPayload { project: Some(to_gql(ctx, info).await), error: None }),
+            Ok(info) => Ok(RenameProjectPayload {
+                project: Some(to_gql(ctx, info).await),
+                error: None,
+            }),
             Err(corvid_store::Error::NotFound) => Ok(RenameProjectPayload {
                 project: None,
-                error: Some(RenameProjectPayloadError::UnknownIdUserError(unknown_id(id.0))),
+                error: Some(RenameProjectPayloadError::UnknownIdUserError(unknown_id(
+                    id.0,
+                ))),
             }),
-            Err(corvid_store::Error::Db(sqlx_err)) if sqlx_err.to_string().contains("UNIQUE") => Ok(RenameProjectPayload {
-                project: None,
-                error: Some(RenameProjectPayloadError::NameTakenUserError(NameTakenUserError { name, code: "NAME_TAKEN".into() })),
-            }),
+            Err(corvid_store::Error::Db(sqlx_err)) if sqlx_err.to_string().contains("UNIQUE") => {
+                Ok(RenameProjectPayload {
+                    project: None,
+                    error: Some(RenameProjectPayloadError::NameTakenUserError(
+                        NameTakenUserError {
+                            name,
+                            code: "NAME_TAKEN".into(),
+                        },
+                    )),
+                })
+            }
             Err(e) => Err(db(e)),
         }
     }
 
     async fn delete_project(&self, ctx: &Context<'_>, id: ID) -> Result<DeleteProjectPayload> {
         match state(ctx).workspace.delete_project(&id).await {
-            Ok(()) => Ok(DeleteProjectPayload { deleted_id: Some(id), error: None }),
+            Ok(()) => Ok(DeleteProjectPayload {
+                deleted_id: Some(id),
+                error: None,
+            }),
             Err(corvid_store::Error::NotFound) => Ok(DeleteProjectPayload {
                 deleted_id: None,
-                error: Some(DeleteProjectPayloadError::UnknownIdUserError(unknown_id(id.0))),
+                error: Some(DeleteProjectPayloadError::UnknownIdUserError(unknown_id(
+                    id.0,
+                ))),
             }),
             Err(corvid_store::Error::Conflict(_)) => Ok(DeleteProjectPayload {
                 deleted_id: None,
-                error: Some(DeleteProjectPayloadError::OtherUserError(other("PROJECT_SELECTED"))),
+                error: Some(DeleteProjectPayloadError::OtherUserError(other(
+                    "PROJECT_SELECTED",
+                ))),
             }),
             Err(e) => Err(db(e)),
         }

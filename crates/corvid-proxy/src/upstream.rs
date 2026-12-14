@@ -55,10 +55,20 @@ impl ServerCertVerifier for AcceptAll {
     ) -> Result<ServerCertVerified, rustls::Error> {
         Ok(ServerCertVerified::assertion())
     }
-    fn verify_tls12_signature(&self, m: &[u8], c: &CertificateDer<'_>, d: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls12_signature(
+        &self,
+        m: &[u8],
+        c: &CertificateDer<'_>,
+        d: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
         rustls::crypto::verify_tls12_signature(m, c, d, &self.0.signature_verification_algorithms)
     }
-    fn verify_tls13_signature(&self, m: &[u8], c: &CertificateDer<'_>, d: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+    fn verify_tls13_signature(
+        &self,
+        m: &[u8],
+        c: &CertificateDer<'_>,
+        d: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
         rustls::crypto::verify_tls13_signature(m, c, d, &self.0.signature_verification_algorithms)
     }
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -110,7 +120,10 @@ pub struct DnsRule {
 
 impl DnsRule {
     pub fn new(pattern: impl Into<String>, ip: IpAddr) -> Self {
-        DnsRule { pattern: pattern.into().trim().to_ascii_lowercase(), ip }
+        DnsRule {
+            pattern: pattern.into().trim().to_ascii_lowercase(),
+            ip,
+        }
     }
 
     fn matches(&self, host: &str) -> bool {
@@ -136,7 +149,10 @@ pub fn set_dns_overrides(rules: Vec<DnsRule>) {
 /// The override address for `host`, if a rule matches; `port` is carried through.
 fn override_addr(host: &str, port: u16) -> Option<SocketAddr> {
     let rules = DNS_OVERRIDES.read().ok()?;
-    rules.iter().find(|r| r.matches(host)).map(|r| SocketAddr::new(r.ip, port))
+    rules
+        .iter()
+        .find(|r| r.matches(host))
+        .map(|r| SocketAddr::new(r.ip, port))
 }
 
 /// Where a request goes.
@@ -151,8 +167,16 @@ impl Target {
     /// `Host` header value form: port omitted when it is the scheme default.
     pub fn authority(&self) -> String {
         let default = if self.tls { 443 } else { 80 };
-        let h = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
-        if self.port == default { h } else { format!("{h}:{}", self.port) }
+        let h = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        if self.port == default {
+            h
+        } else {
+            format!("{h}:{}", self.port)
+        }
     }
 }
 
@@ -178,14 +202,24 @@ async fn connect_tcp(t: &Target, route: Option<&ProxyRoute>) -> Result<BoxIo> {
             };
             let tcp = tokio::time::timeout(CONNECT_TIMEOUT, connect)
                 .await
-                .map_err(|_| Error::Http(format!("timed out connecting to {}:{}", t.host, t.port)))??;
+                .map_err(|_| {
+                    Error::Http(format!("timed out connecting to {}:{}", t.host, t.port))
+                })??;
             tcp.set_nodelay(true).ok();
             Ok(Box::new(tcp))
         }
         Some(route) => {
-            let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((route.host.as_str(), route.port)))
-                .await
-                .map_err(|_| Error::Http(format!("timed out connecting to upstream proxy {}:{}", route.host, route.port)))??;
+            let tcp = tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                TcpStream::connect((route.host.as_str(), route.port)),
+            )
+            .await
+            .map_err(|_| {
+                Error::Http(format!(
+                    "timed out connecting to upstream proxy {}:{}",
+                    route.host, route.port
+                ))
+            })??;
             tcp.set_nodelay(true).ok();
             match route.kind {
                 ProxyKind::Http => http_connect(tcp, t, route).await,
@@ -196,27 +230,40 @@ async fn connect_tcp(t: &Target, route: Option<&ProxyRoute>) -> Result<BoxIo> {
 }
 
 fn server_name(t: &Target, sni: Option<&str>) -> Result<ServerName<'static>> {
-    ServerName::try_from(sni.filter(|s| !s.is_empty()).unwrap_or(&t.host).to_string()).map_err(|e| Error::Http(format!("invalid server name: {e}")))
+    ServerName::try_from(sni.filter(|s| !s.is_empty()).unwrap_or(&t.host).to_string())
+        .map_err(|e| Error::Http(format!("invalid server name: {e}")))
 }
 
 /// Connect to `t`, optionally chaining through `route`, then wrap in TLS when `t.tls`.
-pub async fn connect_via(t: &Target, sni: Option<&str>, route: Option<&ProxyRoute>) -> Result<BoxIo> {
+pub async fn connect_via(
+    t: &Target,
+    sni: Option<&str>,
+    route: Option<&ProxyRoute>,
+) -> Result<BoxIo> {
     let tcp = connect_tcp(t, route).await?;
     if !t.tls {
         return Ok(tcp);
     }
-    let tls = tokio_rustls::TlsConnector::from(client_config()).connect(server_name(t, sni)?, tcp).await?;
+    let tls = tokio_rustls::TlsConnector::from(client_config())
+        .connect(server_name(t, sni)?, tcp)
+        .await?;
     Ok(Box::new(tls))
 }
 
 /// Connect for the HTTP/2 path: offer `h2,http/1.1` and report whether the server
 /// negotiated h2. A plaintext target never speaks h2 here (no h2c upstream).
-pub async fn connect_h2aware(t: &Target, sni: Option<&str>, route: Option<&ProxyRoute>) -> Result<(BoxIo, bool)> {
+pub async fn connect_h2aware(
+    t: &Target,
+    sni: Option<&str>,
+    route: Option<&ProxyRoute>,
+) -> Result<(BoxIo, bool)> {
     let tcp = connect_tcp(t, route).await?;
     if !t.tls {
         return Ok((tcp, false));
     }
-    let tls = tokio_rustls::TlsConnector::from(client_config_h2()).connect(server_name(t, sni)?, tcp).await?;
+    let tls = tokio_rustls::TlsConnector::from(client_config_h2())
+        .connect(server_name(t, sni)?, tcp)
+        .await?;
     let is_h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
     Ok((Box::new(tls), is_h2))
 }
@@ -244,14 +291,22 @@ async fn http_connect(mut tcp: TcpStream, t: &Target, route: &ProxyRoute) -> Res
             break;
         }
         if buf.len() > 8192 {
-            return Err(Error::Http("upstream proxy CONNECT response too large".into()));
+            return Err(Error::Http(
+                "upstream proxy CONNECT response too large".into(),
+            ));
         }
     }
     let head = String::from_utf8_lossy(&buf);
-    let status = head.split_whitespace().nth(1).and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
     if !(200..300).contains(&status) {
         let line = head.lines().next().unwrap_or("").trim();
-        return Err(Error::Http(format!("upstream proxy refused CONNECT: {line}")));
+        return Err(Error::Http(format!(
+            "upstream proxy refused CONNECT: {line}"
+        )));
     }
     Ok(Box::new(tcp))
 }
@@ -267,12 +322,16 @@ async fn socks5_connect(mut tcp: TcpStream, t: &Target, route: &ProxyRoute) -> R
     let mut sel = [0u8; 2];
     tcp.read_exact(&mut sel).await?;
     if sel[0] != 0x05 {
-        return Err(Error::Http("SOCKS5: bad version in method selection".into()));
+        return Err(Error::Http(
+            "SOCKS5: bad version in method selection".into(),
+        ));
     }
     match sel[1] {
         0x00 => {}
         0x02 => {
-            let (user, pass) = route.auth.as_ref().ok_or_else(|| Error::Http("SOCKS5: proxy wants auth but none configured".into()))?;
+            let (user, pass) = route.auth.as_ref().ok_or_else(|| {
+                Error::Http("SOCKS5: proxy wants auth but none configured".into())
+            })?;
             if user.len() > 255 || pass.len() > 255 {
                 return Err(Error::Http("SOCKS5: credentials too long".into()));
             }
@@ -287,8 +346,16 @@ async fn socks5_connect(mut tcp: TcpStream, t: &Target, route: &ProxyRoute) -> R
                 return Err(Error::Http("SOCKS5: authentication failed".into()));
             }
         }
-        0xFF => return Err(Error::Http("SOCKS5: proxy rejected all offered auth methods".into())),
-        other => return Err(Error::Http(format!("SOCKS5: unexpected auth method {other:#x}"))),
+        0xFF => {
+            return Err(Error::Http(
+                "SOCKS5: proxy rejected all offered auth methods".into(),
+            ))
+        }
+        other => {
+            return Err(Error::Http(format!(
+                "SOCKS5: unexpected auth method {other:#x}"
+            )))
+        }
     }
     // CONNECT request: address as a domain name, so the proxy resolves it.
     if t.host.len() > 255 {
@@ -305,7 +372,10 @@ async fn socks5_connect(mut tcp: TcpStream, t: &Target, route: &ProxyRoute) -> R
         return Err(Error::Http("SOCKS5: bad version in reply".into()));
     }
     if head[1] != 0x00 {
-        return Err(Error::Http(format!("SOCKS5: connect failed (reply code {:#x})", head[1])));
+        return Err(Error::Http(format!(
+            "SOCKS5: connect failed (reply code {:#x})",
+            head[1]
+        )));
     }
     let addr_len = match head[3] {
         0x01 => 4,
@@ -315,12 +385,31 @@ async fn socks5_connect(mut tcp: TcpStream, t: &Target, route: &ProxyRoute) -> R
             tcp.read_exact(&mut l).await?;
             l[0] as usize
         }
-        other => return Err(Error::Http(format!("SOCKS5: unknown bound-address type {other:#x}"))),
+        other => {
+            return Err(Error::Http(format!(
+                "SOCKS5: unknown bound-address type {other:#x}"
+            )))
+        }
     };
     let mut rest = vec![0u8; addr_len + 2]; // address + 2-byte port
     tcp.read_exact(&mut rest).await?;
     Ok(Box::new(tcp))
 }
+
+/// Errors meaning the peer closed a kept-alive connection before answering.
+fn is_stale_error(e: &Error) -> bool {
+    use std::io::ErrorKind::*;
+    match e {
+        Error::Io(io) => matches!(
+            io.kind(),
+            ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof
+        ),
+        Error::Http(m) => m == UPSTREAM_CLOSED,
+        _ => false,
+    }
+}
+
+pub(crate) const UPSTREAM_CLOSED: &str = "upstream closed before responding";
 
 /// An upstream connection kept alive across requests to the same target.
 pub struct Upstream {
@@ -334,41 +423,64 @@ pub struct Upstream {
 
 impl Upstream {
     pub fn new(target: Target) -> Self {
-        Upstream { target, sni: None, route: None, conn: None }
+        Upstream {
+            target,
+            sni: None,
+            route: None,
+            conn: None,
+        }
     }
 
     /// Build an upstream that chains through `route` (if `Some`).
     pub fn with_route(target: Target, route: Option<Arc<ProxyRoute>>) -> Self {
-        Upstream { target, sni: None, route, conn: None }
+        Upstream {
+            target,
+            sni: None,
+            route,
+            conn: None,
+        }
     }
 
-    /// Send `raw` and read the response. A reused connection that fails before
-    /// any response byte is retried once on a fresh connection.
+    /// Send `raw` and read the response. A reused (pooled) connection that turns out
+    /// to be stale (the write failed, or the peer closed/reset it before sending a
+    /// single response byte) is retried once on a fresh connection. Timeouts and
+    /// failures after a partial response are never retried: the request may have run.
     pub async fn send(&mut self, method: &str, raw: &[u8]) -> Result<Response> {
         let reused = self.conn.is_some();
         match self.try_send(method, raw).await {
             Ok(r) => Ok(r),
-            Err(e) if reused => {
-                tracing::debug!(error = %e, "reused upstream connection failed; retrying");
+            Err((e, stale)) if reused && stale => {
+                tracing::debug!(error = %e, "stale pooled upstream connection; retrying on a fresh one");
                 self.conn = None;
-                self.try_send(method, raw).await
+                self.try_send(method, raw).await.map_err(|(e, _)| e)
             }
-            Err(e) => Err(e),
+            Err((e, _)) => Err(e),
         }
     }
 
-    async fn try_send(&mut self, method: &str, raw: &[u8]) -> Result<Response> {
+    /// On error, also returns whether the failure looks like a stale connection that
+    /// is safe to retry (nothing was received and no timeout happened).
+    async fn try_send(&mut self, method: &str, raw: &[u8]) -> Result<Response, (Error, bool)> {
         if self.conn.is_none() {
-            self.conn = Some(Conn::new(connect_via(&self.target, self.sni.as_deref(), self.route.as_deref()).await?));
+            let io = connect_via(&self.target, self.sni.as_deref(), self.route.as_deref())
+                .await
+                .map_err(|e| (e, false))?;
+            self.conn = Some(Conn::new(io));
         }
         let conn = self.conn.as_mut().expect("just connected");
-        let res = async {
-            conn.write_all(raw).await?;
-            tokio::time::timeout(RESPONSE_TIMEOUT, conn.read_response(method))
-                .await
-                .map_err(|_| Error::Http("timed out waiting for response".into()))?
-        }
-        .await;
+        let res = match conn.write_all(raw).await {
+            Err(e) => Err((e, true)),
+            Ok(()) => {
+                match tokio::time::timeout(RESPONSE_TIMEOUT, conn.read_response(method)).await {
+                    Err(_) => Err((Error::Http("timed out waiting for response".into()), false)),
+                    Ok(Ok(r)) => Ok(r),
+                    Ok(Err(e)) => {
+                        let stale = conn.buf.is_empty() && is_stale_error(&e);
+                        Err((e, stale))
+                    }
+                }
+            }
+        };
         match &res {
             Ok(r) if r.keep_alive() && r.status != 101 => {}
             _ => {
@@ -413,7 +525,10 @@ mod tests {
     fn dns_override_lookup_carries_port() {
         let ip: IpAddr = "10.0.0.5".parse().unwrap();
         set_dns_overrides(vec![DnsRule::new("pinned.test", ip)]);
-        assert_eq!(override_addr("pinned.test", 8443), Some(SocketAddr::new(ip, 8443)));
+        assert_eq!(
+            override_addr("pinned.test", 8443),
+            Some(SocketAddr::new(ip, 8443))
+        );
         assert_eq!(override_addr("other.test", 80), None);
         set_dns_overrides(Vec::new()); // reset shared global for other tests
         assert_eq!(override_addr("pinned.test", 8443), None);
@@ -440,11 +555,19 @@ mod tests {
             let (mut tcp, _) = l.accept().await.unwrap();
             let head = read_until_crlf2(&mut tcp).await;
             let head = String::from_utf8_lossy(&head);
-            assert!(head.starts_with("CONNECT target.test:1234 HTTP/1.1"), "got: {head}");
+            assert!(
+                head.starts_with("CONNECT target.test:1234 HTTP/1.1"),
+                "got: {head}"
+            );
             if expect_auth {
-                assert!(head.contains("Proxy-Authorization: Basic "), "no auth: {head}");
+                assert!(
+                    head.contains("Proxy-Authorization: Basic "),
+                    "no auth: {head}"
+                );
             }
-            tcp.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.unwrap();
+            tcp.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .unwrap();
             // Echo one line.
             let mut buf = [0u8; 4];
             tcp.read_exact(&mut buf).await.unwrap();
@@ -456,8 +579,17 @@ mod tests {
     #[tokio::test]
     async fn http_connect_tunnel() {
         let (host, port) = fake_http_proxy(false).await;
-        let target = Target { host: "target.test".into(), port: 1234, tls: false };
-        let route = ProxyRoute { kind: ProxyKind::Http, host, port, auth: None };
+        let target = Target {
+            host: "target.test".into(),
+            port: 1234,
+            tls: false,
+        };
+        let route = ProxyRoute {
+            kind: ProxyKind::Http,
+            host,
+            port,
+            auth: None,
+        };
         let mut io = connect_via(&target, None, Some(&route)).await.unwrap();
         io.write_all(b"ping").await.unwrap();
         let mut back = [0u8; 4];
@@ -468,13 +600,72 @@ mod tests {
     #[tokio::test]
     async fn http_connect_with_auth() {
         let (host, port) = fake_http_proxy(true).await;
-        let target = Target { host: "target.test".into(), port: 1234, tls: false };
-        let route = ProxyRoute { kind: ProxyKind::Http, host, port, auth: Some(("user".into(), "pass".into())) };
+        let target = Target {
+            host: "target.test".into(),
+            port: 1234,
+            tls: false,
+        };
+        let route = ProxyRoute {
+            kind: ProxyKind::Http,
+            host,
+            port,
+            auth: Some(("user".into(), "pass".into())),
+        };
         let mut io = connect_via(&target, None, Some(&route)).await.unwrap();
         io.write_all(b"ping").await.unwrap();
         let mut back = [0u8; 4];
         io.read_exact(&mut back).await.unwrap();
         assert_eq!(&back, b"ping");
+    }
+
+    /// Server: answers the first request keep-alive, then on the same connection
+    /// handles the second request with `second`; counts accepted connections.
+    async fn reuse_server(second: &'static [u8]) -> (Target, Arc<std::sync::atomic::AtomicUsize>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c = conns.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut tcp, _) = l.accept().await.unwrap();
+                let n = c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let _ = read_until_crlf2(&mut tcp).await;
+                    tcp.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        .await
+                        .unwrap();
+                    if n == 0 {
+                        let _ = read_until_crlf2(&mut tcp).await;
+                        tcp.write_all(second).await.unwrap();
+                    }
+                });
+            }
+        });
+        (
+            Target {
+                host: addr.ip().to_string(),
+                port: addr.port(),
+                tls: false,
+            },
+            conns,
+        )
+    }
+
+    #[tokio::test]
+    async fn retries_only_stale_connections() {
+        let req = b"GET / HTTP/1.1\r\nHost: x\r\n\r\n";
+        // Closed without a byte: stale, retried on a fresh connection.
+        let (t, conns) = reuse_server(b"").await;
+        let mut up = Upstream::new(t);
+        up.send("GET", req).await.unwrap();
+        assert_eq!(up.send("GET", req).await.unwrap().status, 200);
+        assert_eq!(conns.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // Partial response then close: the request ran, so it is not resent.
+        let (t, conns) = reuse_server(b"HTTP/1.1 200 OK\r\nContent-Le").await;
+        let mut up = Upstream::new(t);
+        up.send("GET", req).await.unwrap();
+        assert!(up.send("GET", req).await.is_err());
+        assert_eq!(conns.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -484,10 +675,21 @@ mod tests {
         tokio::spawn(async move {
             let (mut tcp, _) = l.accept().await.unwrap();
             let _ = read_until_crlf2(&mut tcp).await;
-            tcp.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await.unwrap();
+            tcp.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+                .await
+                .unwrap();
         });
-        let target = Target { host: "target.test".into(), port: 1234, tls: false };
-        let route = ProxyRoute { kind: ProxyKind::Http, host: addr.ip().to_string(), port: addr.port(), auth: None };
+        let target = Target {
+            host: "target.test".into(),
+            port: 1234,
+            tls: false,
+        };
+        let route = ProxyRoute {
+            kind: ProxyKind::Http,
+            host: addr.ip().to_string(),
+            port: addr.port(),
+            auth: None,
+        };
         let err = match connect_via(&target, None, Some(&route)).await {
             Ok(_) => panic!("expected CONNECT to be refused"),
             Err(e) => e,
@@ -508,7 +710,7 @@ mod tests {
             let mut methods = vec![0u8; g[1] as usize];
             tcp.read_exact(&mut methods).await.unwrap();
             tcp.write_all(&[0x05, 0x00]).await.unwrap(); // no-auth
-            // CONNECT request: VER CMD RSV ATYP ...
+                                                         // CONNECT request: VER CMD RSV ATYP ...
             let mut head = [0u8; 4];
             tcp.read_exact(&mut head).await.unwrap();
             assert_eq!(&head[..2], &[0x05, 0x01]);
@@ -518,13 +720,24 @@ mod tests {
             let mut dom = vec![0u8; l2[0] as usize + 2];
             tcp.read_exact(&mut dom).await.unwrap();
             // Reply success with a dummy IPv4 bound address.
-            tcp.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]).await.unwrap();
+            tcp.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await
+                .unwrap();
             let mut buf = [0u8; 4];
             tcp.read_exact(&mut buf).await.unwrap();
             tcp.write_all(&buf).await.unwrap();
         });
-        let target = Target { host: "target.test".into(), port: 1234, tls: false };
-        let route = ProxyRoute { kind: ProxyKind::Socks5, host: addr.ip().to_string(), port: addr.port(), auth: None };
+        let target = Target {
+            host: "target.test".into(),
+            port: 1234,
+            tls: false,
+        };
+        let route = ProxyRoute {
+            kind: ProxyKind::Socks5,
+            host: addr.ip().to_string(),
+            port: addr.port(),
+            auth: None,
+        };
         let mut io = connect_via(&target, None, Some(&route)).await.unwrap();
         io.write_all(b"pong").await.unwrap();
         let mut back = [0u8; 4];

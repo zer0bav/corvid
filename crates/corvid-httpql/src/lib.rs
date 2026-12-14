@@ -4,9 +4,9 @@
 //! into a parameterised SQLite `WHERE` fragment for the Corvid store schema.
 
 mod ast;
+pub mod eval;
 mod lexer;
 mod parser;
-pub mod eval;
 pub mod sql;
 
 pub use ast::{Clause, Expr, Field, Namespace, Op, Value};
@@ -20,7 +20,11 @@ pub enum Error {
     #[error("unterminated string starting at {0}")]
     UnterminatedString(usize),
     #[error("unexpected token {found} at {pos}, expected {expected}")]
-    Unexpected { found: String, expected: &'static str, pos: usize },
+    Unexpected {
+        found: String,
+        expected: &'static str,
+        pos: usize,
+    },
     #[error("unknown field {0}")]
     UnknownField(String),
     #[error("operator {op} is not valid for field {field}")]

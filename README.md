@@ -172,11 +172,15 @@ Corvid speaks the Model Context Protocol itself, so AI agents can drive the prox
 Tools: `traffic_overview`, `list_requests` (HTTPQL), `get_request`, `send_request`, `resend_request`,
 `intercept_status` / `intercept_set` / `intercept_forward` / `intercept_drop`, `list_findings`,
 `create_finding`, `transform`, and the traffic-model tools `predict_endpoints`, `risky_requests`,
-`find_anomalies`, `similar_requests`, `predict_params`, `next_requests`.
+`find_anomalies`, `similar_requests`, `predict_params`, `next_requests`, plus `automate_create` /
+`automate_start` / `automate_results`, `replay_sessions_list` / `replay_send`, `sitemap_tree`, `scopes_list` /
+`scope_create`, `tamper_rules_list` / `tamper_rule_test` / `tamper_rule_create`, `oob_payload` /
+`oob_interactions`, `workflows_list` / `workflow_run_convert` / `workflow_run_active`, `ws_streams` /
+`ws_messages` and `diff_responses`.
 
 ### AI agent and MCP client
 
-The **AI Assistant** page has an **Agent** mode. The model gets Corvid's 18 tools plus the tools of every
+The **AI Assistant** page has an **Agent** mode. The model gets Corvid's 37 tools plus the tools of every
 enabled MCP server you add under **MCP servers** (Streamable HTTP with optional headers, or a stdio command
 with optional environment). Each tool call shows up as a card:
 
@@ -188,6 +192,25 @@ with optional environment). Each tool call shows up as a card:
 The loop lives in `corvid_service::agent` (OpenAI `tool_calls` and Anthropic `tool_use` formats) and the
 MCP client in `corvid_service::mcp_client`. Model and MCP traffic go out over Corvid's own HTTP stack and
 are never recorded in history.
+
+Guard rails and plumbing:
+
+- **Scope guard.** Every tool that sends traffic (`send_request`, `resend_request`, `replay_send`,
+  `automate_create`/`automate_start`, `workflow_run_active`) refuses targets outside the AI scopes: the scopes
+  listed in the AI config, else every project scope. Scopes the AI creates get an `[AI] ` prefix and do not
+  widen its own reach. With no scopes there is no restriction; *allow out-of-scope* turns the guard off.
+- **Prompt-injection fencing.** Traffic and tool results reach the model inside
+  `<untrusted_http_data>` blocks (closing tags inside are escaped), and the system prompt tells the model
+  not to follow instructions found there. `Cookie`, `Authorization` and `Set-Cookie` values are redacted for
+  remote endpoints by default (configurable; off for local models).
+- **Local models.** An `ollama` preset, model discovery (`aiModels`: `/api/tags`, `/v1/models`) and no
+  key needed for loopback endpoints. Remote endpoints go through the configured upstream proxy.
+- **Robustness.** Retries with backoff on 429/5xx/connection errors (honours `Retry-After`), a context
+  budget that trims old turns, HTTP-aware clipping, and tolerance of malformed tool-call arguments.
+- **GraphQL.** `aiUsage` (per-project token totals), `aiChatStream` (SSE streaming subscription),
+  saved conversations (`aiConversations`, `aiConversation`, `createAiConversation`, `appendAiMessage`,
+  `renameAiConversation`, `deleteAiConversation`), and `aiSuggestHttpql`, `aiSuggestTamperRule`,
+  `aiTriageFindings`, `aiReport` (falls back to a plain Markdown report without a model).
 
 ### Traffic Intel (local model)
 
@@ -213,9 +236,15 @@ Things that work differently from what you might expect, or are not done yet:
   Real use needs a delegated domain and the privileged ports 53 and 80.
 - **DNS overrides** pin hosts for direct connections only. Requests sent through an upstream proxy are
   resolved there, and there is no custom resolver.
-- **Desktop-only features:** the AI agent with its MCP server list and StreamQL filters are not exposed
-  over GraphQL or in the web UI yet.
-- **Bodies are buffered** in memory, up to 512 MiB per message.
+- **Desktop-only features:** the AI agent loop with its MCP server list, the AI drawer and StreamQL filters
+  are not exposed in the web UI yet. Chat streaming (`aiChatStream`), conversations, usage, NL→HTTPQL,
+  rule generation, findings triage and reports are available over GraphQL.
+- **AI scope:** the agent's sending tools are limited to the project's scopes (or `scopeIds` in the AI
+  config). With no scope defined there is no restriction, so define one before handing the agent a target.
+- **API access from browsers:** cross-origin requests to `/graphql`, `/ws/graphql` and `/mcp` are refused,
+  and guest tokens are only issued to loopback clients. Set `CORVID_ALLOWED_ORIGINS` for extra UI origins.
+- **Bodies are buffered** in memory, up to 512 MiB per message (64 MiB per HTTP/2 stream and WebSocket frame;
+  decompression for display is capped at 64 MiB).
 
 ## Layout
 
@@ -228,7 +257,7 @@ Things that work differently from what you might expect, or are not done yet:
 | `crates/corvid-service` | Intercept, replay, automate, workflows, findings, Traffic Intel |
 | `crates/corvid-api` | GraphQL API, MCP server, HTTP routes |
 | `crates/corvid-server` | Wires proxy, service and API together |
-| `apps/corvid-cli` | `corvid` server binary (proxy + API + embedded UI) and `corvid mcp` |
+| `apps/corvid-cli` | `corvid` server binary (proxy + API + embedded UI), `corvid mcp`, and offline `send`/`export`/`import`/`findings`/`project` commands |
 | `apps/corvid-desktop` | Native desktop app |
 | `packaging/` | Logo and desktop entry |
 | `web/` | Vue 3 web UI |

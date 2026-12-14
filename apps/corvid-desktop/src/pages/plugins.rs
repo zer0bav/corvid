@@ -5,13 +5,13 @@
 //! it is a pure-Rust, clean-room project with no embedded JavaScript engine. Install a
 //! package by pasting its manifest JSON; toggle individual plugins; uninstall a package.
 
+use corvid_store::{PluginPackageRow, PluginRow};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gpui_kit::assets::IconName;
-use corvid_store::{PluginPackageRow, PluginRow};
 
 use crate::app::recv;
 use crate::backend::BackendHandle;
@@ -65,7 +65,9 @@ impl PluginsPage {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.plugin_packages().await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.plugin_packages().await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -96,7 +98,9 @@ impl PluginsPage {
         let mut rx = self.backend.service_events();
         cx.spawn(async move |this, cx| {
             while let Ok(ev) = recv(&mut rx).await {
-                if matches!(ev, corvid_service::ServiceEvent::PluginsChanged) && this.update(cx, |this, cx| this.reload(cx)).is_err() {
+                if matches!(ev, corvid_service::ServiceEvent::PluginsChanged)
+                    && this.update(cx, |this, cx| this.reload(cx)).is_err()
+                {
                     break;
                 }
             }
@@ -106,7 +110,9 @@ impl PluginsPage {
 
     fn load_plugins(&mut self, id: i64, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.package_plugins(id).await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.package_plugins(id).await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -142,7 +148,11 @@ impl PluginsPage {
     fn install(&mut self, cx: &mut Context<Self>) {
         let json = self.manifest.read(cx).value().to_string();
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.install_plugin_package(&json, "FILE").await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.install_plugin_package(&json, "FILE")
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -150,7 +160,9 @@ impl PluginsPage {
                     Ok(pkg) => {
                         this.installing = false;
                         this.error = None;
-                        this.status = Some(format!("Installed {}", pkg.name.unwrap_or(pkg.manifest_id)).into());
+                        this.status = Some(
+                            format!("Installed {}", pkg.name.unwrap_or(pkg.manifest_id)).into(),
+                        );
                         this.selected = Some(pkg.id);
                         this.load_plugins(pkg.id, cx);
                     }
@@ -164,7 +176,11 @@ impl PluginsPage {
 
     fn toggle_plugin(&mut self, id: i64, enabled: bool, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.set_plugin_enabled(id, enabled).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.set_plugin_enabled(id, enabled)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let _ = fut.await;
             let _ = this.update(cx, |this, cx| {
@@ -178,15 +194,24 @@ impl PluginsPage {
 
     fn uninstall(&mut self, id: i64, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.delete_plugin_package(id).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.delete_plugin_package(id)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
-            let _ = fut.await;
+            let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
-                if this.selected == Some(id) {
-                    this.selected = None;
-                    this.plugins.clear();
+                match r {
+                    Ok(_) => {
+                        if this.selected == Some(id) {
+                            this.selected = None;
+                            this.plugins.clear();
+                        }
+                        this.status = Some("Uninstalled".into());
+                    }
+                    Err(e) => this.error = Some(format!("Could not uninstall: {e}").into()),
                 }
-                this.status = Some("Uninstalled".into());
                 this.reload(cx);
             });
         })
@@ -210,7 +235,13 @@ impl PluginsPage {
         let enabled = p.enabled;
         let name = p.name.clone().unwrap_or_else(|| p.manifest_id.clone());
         let state = if p.kind == "backend" {
-            if p.running { ("running", theme::OK) } else if enabled { ("enabled", theme::FG_DIM) } else { ("stopped", theme::FG_FAINT) }
+            if p.running {
+                ("running", theme::OK)
+            } else if enabled {
+                ("enabled", theme::FG_DIM)
+            } else {
+                ("stopped", theme::FG_FAINT)
+            }
         } else if enabled {
             ("enabled", theme::OK)
         } else {
@@ -224,17 +255,30 @@ impl PluginsPage {
             .border_b_1()
             .border_color(c(theme::LINE))
             .child(ui::tag(&p.kind, c(theme::FG_DIM)))
-            .child(div().flex_1().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(name),
+            )
             .when_some(p.entrypoint.clone(), |el, e| el.child(ui::caption(e)))
             .child(ui::tag(state.0, c(state.1)))
             .child(
                 Button::new(("tgl", id as usize))
-                    .icon(if enabled { IconName::Square } else { IconName::Play })
+                    .icon(if enabled {
+                        IconName::Square
+                    } else {
+                        IconName::Play
+                    })
                     .label(if enabled { "Disable" } else { "Enable" })
                     .small()
                     .when(enabled, |b| b.ghost())
                     .when(!enabled, |b| b.primary())
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_plugin(id, !enabled, cx))),
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_plugin(id, !enabled, cx)),
+                    ),
             )
     }
 
@@ -250,7 +294,11 @@ impl PluginsPage {
         };
         let name = pkg.name.clone().unwrap_or_else(|| pkg.manifest_id.clone());
         let author = pkg.author_name.clone();
-        let plugin_rows: Vec<_> = self.plugins.iter().map(|p| self.plugin_row(p, cx)).collect();
+        let plugin_rows: Vec<_> = self
+            .plugins
+            .iter()
+            .map(|p| self.plugin_row(p, cx))
+            .collect();
         v_flex()
             .size_full()
             .child(
@@ -259,22 +307,60 @@ impl PluginsPage {
                     .child(ui::tag(format!("v{}", pkg.version), c(theme::FG_DIM)))
                     .child(ui::tag(&pkg.origin, c(theme::FG_FAINT)))
                     .child(div().flex_1())
-                    .when_some(self.status.clone(), |el, s| el.child(div().text_xs().text_color(c(theme::OK)).child(s)))
-                    .child(Button::new("uninstall").icon(IconName::Trash).label("Uninstall").small().danger().on_click(cx.listener(move |this, _, _, cx| this.uninstall(id, cx)))),
+                    .when_some(self.status.clone(), |el, s| {
+                        el.child(div().text_xs().text_color(c(theme::OK)).child(s))
+                    })
+                    .child(
+                        Button::new("uninstall")
+                            .icon(IconName::Trash)
+                            .label("Uninstall")
+                            .small()
+                            .danger()
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                ui::confirm(
+                                    window,
+                                    cx,
+                                    "Uninstall plugin?",
+                                    "The plugin package and its settings will be removed.",
+                                    "Uninstall",
+                                    move |this, _, cx| this.uninstall(id, cx),
+                                );
+                            })),
+                    ),
             )
             .child(ui::error_banner(&self.error))
-            .when_some(pkg.description.clone(), |el, d| el.child(div().px_3().py_2().text_sm().text_color(c(theme::FG_DIM)).child(d)))
+            .when_some(pkg.description.clone(), |el, d| {
+                el.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .text_sm()
+                        .text_color(c(theme::FG_DIM))
+                        .child(d),
+                )
+            })
             .child(
                 h_flex()
                     .px_3()
                     .py_1()
                     .gap_3()
                     .child(ui::caption(format!("manifest · {}", pkg.manifest_id)))
-                    .when_some(author, |el, a| el.child(ui::caption(format!("author · {a}"))))
-                    .when_some(pkg.sponsor_url.clone(), |el, s| el.child(div().text_xs().text_color(c(theme::ACCENT)).child(s))),
+                    .when_some(author, |el, a| {
+                        el.child(ui::caption(format!("author · {a}")))
+                    })
+                    .when_some(pkg.sponsor_url.clone(), |el, s| {
+                        el.child(div().text_xs().text_color(c(theme::ACCENT)).child(s))
+                    }),
             )
             .child(ui::section("Plugins"))
-            .child(div().id("plugin-rows").flex_1().min_h_0().overflow_y_scroll().child(v_flex().children(plugin_rows)))
+            .child(
+                div()
+                    .id("plugin-rows")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(v_flex().children(plugin_rows)),
+            )
             .into_any_element()
     }
 
@@ -285,34 +371,52 @@ impl PluginsPage {
                 ui::toolbar()
                     .child(ui::caption("Install from manifest"))
                     .child(div().flex_1())
-                    .child(Button::new("do-install").icon(IconName::Download).label("Install").small().primary().on_click(cx.listener(|this, _, _, cx| this.install(cx)))),
+                    .child(
+                        Button::new("do-install")
+                            .icon(IconName::Download)
+                            .label("Install")
+                            .small()
+                            .primary()
+                            .on_click(cx.listener(|this, _, _, cx| this.install(cx))),
+                    ),
             )
             .child(ui::error_banner(&self.error))
             .child(ui::section("manifest.json"))
-            .child(v_flex().flex_1().min_h_0().child(ui::editor(&self.manifest, false)))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(ui::editor(&self.manifest, false)),
+            )
             .into_any_element()
     }
 }
 
 impl Render for PluginsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
+        let side = v_flex()
             .size_full()
             .child(
-                v_flex()
-                    .w(px(240.))
-                    .h_full()
-                    .bg(c(theme::BG_1))
-                    .border_r_1()
-                    .border_color(c(theme::LINE))
+                ui::toolbar()
+                    .child(ui::caption(format!("{} packages", self.packages.len())))
+                    .child(div().flex_1())
                     .child(
-                        ui::toolbar()
-                            .child(ui::caption(format!("{} packages", self.packages.len())))
-                            .child(div().flex_1())
-                            .child(Button::new("install").icon(IconName::Download).label("Install").small().on_click(cx.listener(|this, _, _, cx| this.show_install(cx)))),
-                    )
-                    .child(div().id("pkg-list").flex_1().min_h_0().overflow_y_scroll().child(self.list(cx))),
+                        Button::new("install")
+                            .icon(IconName::Download)
+                            .label("Install")
+                            .small()
+                            .tooltip("Install a plugin package")
+                            .on_click(cx.listener(|this, _, _, cx| this.show_install(cx))),
+                    ),
             )
-            .child(div().flex_1().min_w_0().h_full().child(self.detail(cx)))
+            .child(
+                div()
+                    .id("pkg-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.list(cx)),
+            );
+        ui::page_split("plugins", 240., true, side, self.detail(cx), cx)
     }
 }

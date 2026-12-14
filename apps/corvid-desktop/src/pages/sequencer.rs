@@ -1,12 +1,12 @@
 //! Sequencer: paste a sample of tokens (one per line) and estimate their randomness.
 //! The analysis runs locally via `corvid_service::sequencer`.
 
+use corvid_service::sequencer::{self, SequencerReport, Verdict};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
 use gpui_kit::*;
-use gpui_kit::assets::IconName;
-use corvid_service::sequencer::{self, SequencerReport, Verdict};
 
 use crate::backend::BackendHandle;
 use crate::theme::{self, c};
@@ -24,12 +24,20 @@ const SAMPLE: &str = "# paste one token per line (session ids, CSRF tokens, …)
 impl SequencerPage {
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let tokens = ui::code_editor(window, cx, SAMPLE);
-        SequencerPage { backend, tokens, report: None }
+        SequencerPage {
+            backend,
+            tokens,
+            report: None,
+        }
     }
 
     fn analyze(&mut self, cx: &mut Context<Self>) {
         let text = self.tokens.read(cx).value().to_string();
-        let lines: Vec<String> = text.lines().filter(|l| !l.trim_start().starts_with('#')).map(|l| l.to_string()).collect();
+        let lines: Vec<String> = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('#'))
+            .map(|l| l.to_string())
+            .collect();
         self.report = Some(sequencer::analyze(&lines));
         cx.notify();
     }
@@ -57,23 +65,45 @@ impl SequencerPage {
 
     fn report_view(&self, r: &SequencerReport) -> AnyElement {
         if r.sample_count == 0 {
-            return ui::empty_state(IconName::Activity, "No tokens to analyze", "Every line was empty or a comment.").into_any_element();
+            return ui::empty_state(
+                IconName::Activity,
+                "No tokens to analyze",
+                "Every line was empty or a comment.",
+            )
+            .into_any_element();
         }
         let ceiling = (r.sample_count as f64).log2().max(1.0);
         let bars = r.positions.iter().map(|p| {
             let frac = (p.entropy_bits / ceiling).clamp(0.0, 1.0);
-            let col = if frac >= 0.8 { theme::OK } else if frac >= 0.5 { theme::ACCENT } else { theme::ERR };
+            let col = if frac >= 0.8 {
+                theme::OK
+            } else if frac >= 0.5 {
+                theme::ACCENT
+            } else {
+                theme::ERR
+            };
             h_flex()
                 .gap_2()
                 .items_center()
                 .py(px(1.))
-                .child(div().w(px(40.)).text_xs().text_color(c(theme::FG_DIM)).child(format!("#{}", p.index)))
                 .child(
-                    div().w(px(260.)).h(px(10.)).bg(c(theme::SEL)).child(
-                        div().h_full().w(relative(frac as f32)).bg(c(col)),
-                    ),
+                    div()
+                        .w(px(40.))
+                        .text_xs()
+                        .text_color(c(theme::FG_DIM))
+                        .child(format!("#{}", p.index)),
                 )
-                .child(div().text_xs().text_color(c(theme::FG_DIM)).child(format!("{:.2} bits · {} distinct", p.entropy_bits, p.distinct)))
+                .child(
+                    div()
+                        .w(px(260.))
+                        .h(px(10.))
+                        .bg(c(theme::SEL))
+                        .child(div().h_full().w(relative(frac as f32)).bg(c(col))),
+                )
+                .child(div().text_xs().text_color(c(theme::FG_DIM)).child(format!(
+                    "{:.2} bits · {} distinct",
+                    p.entropy_bits, p.distinct
+                )))
         });
         v_flex()
             .gap_3()
@@ -83,8 +113,14 @@ impl SequencerPage {
                     .gap_2()
                     .items_center()
                     .child(div().font_weight(FontWeight::MEDIUM).child("Verdict"))
-                    .child(ui::tag(r.verdict.as_str(), c(Self::verdict_color(r.verdict))))
-                    .child(div().text_xs().text_color(c(theme::FG_DIM)).child(format!("{:.1} bits total across the common prefix", r.total_entropy_bits))),
+                    .child(ui::tag(
+                        r.verdict.as_str(),
+                        c(Self::verdict_color(r.verdict)),
+                    ))
+                    .child(div().text_xs().text_color(c(theme::FG_DIM)).child(format!(
+                        "{:.1} bits total across the common prefix",
+                        r.total_entropy_bits
+                    ))),
             )
             .child(
                 h_flex()
@@ -92,25 +128,33 @@ impl SequencerPage {
                     .gap_2()
                     .child(Self::metric("Samples", r.sample_count.to_string()))
                     .child(Self::metric("Distinct", r.distinct_tokens.to_string()))
-                    .child(Self::metric("Length", format!("{}–{} (avg {:.1})", r.min_len, r.max_len, r.mean_len)))
+                    .child(Self::metric(
+                        "Length",
+                        format!("{}–{} (avg {:.1})", r.min_len, r.max_len, r.mean_len),
+                    ))
                     .child(Self::metric("Charset", r.charset_size.to_string())),
             )
             .child(ui::section("Per-position entropy"))
-            .child(div().id("seq-bars").flex_1().min_h_0().overflow_y_scroll().child(v_flex().children(bars)))
+            .child(
+                div()
+                    .id("seq-bars")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(v_flex().children(bars)),
+            )
             .into_any_element()
     }
 }
 
 impl Render for SequencerPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .size_full()
-            .child(
+        ui::page_split(
+            "sequencer",
+            360.,
+            true,
                 v_flex()
-                    .w(px(360.))
-                    .h_full()
-                    .border_r_1()
-                    .border_color(c(theme::LINE))
+                    .size_full()
                     .child(
                         ui::toolbar()
                             .child(ui::icon(IconName::Activity, 14., theme::ACCENT))
@@ -119,9 +163,7 @@ impl Render for SequencerPage {
                             .child(Button::new("analyze").icon(IconName::Play).label("Analyze").small().primary().on_click(cx.listener(|this, _, _, cx| this.analyze(cx)))),
                     )
                     .child(v_flex().flex_1().min_h_0().child(ui::editor(&self.tokens, false))),
-            )
-            .child(
-                div().flex_1().min_w_0().h_full().child(match &self.report {
+                div().size_full().child(match &self.report {
                     Some(r) => self.report_view(r),
                     None => v_flex()
                         .size_full()
@@ -130,6 +172,7 @@ impl Render for SequencerPage {
                         .child(ui::empty_state(IconName::Activity, "No analysis yet", "Paste a sample of tokens, one per line (20+ works best), then press Analyze. Entropy is estimated per character position."))
                         .into_any_element(),
                 }),
-            )
+            cx,
+        )
     }
 }

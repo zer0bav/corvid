@@ -5,8 +5,8 @@
 //! parse frames as they pass so the service can record each message.
 
 use bytes::BytesMut;
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use futures::future::BoxFuture;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 
 use crate::io::{BoxIo, Rewind};
@@ -43,58 +43,65 @@ fn is_data(opcode: u8) -> bool {
     opcode == 0x1 || opcode == 0x2
 }
 
-/// Parse one frame from the front of `buf`, or `None` if more bytes are needed.
-/// The payload is returned unmasked; `size` still counts the mask bytes.
-pub fn parse_frame(buf: &[u8]) -> Option<Frame> {
+/// Largest single frame the relay accepts. Frames are buffered whole before being
+/// forwarded, so a larger declared length closes the relay instead.
+pub const MAX_FRAME: u64 = 64 * 1024 * 1024;
+
+/// Header of the frame at the front of `buf`: `(header_len, payload_len, mask)`,
+/// or `None` if more bytes are needed.
+fn frame_header(buf: &[u8]) -> Option<(usize, u64, Option<[u8; 4]>)> {
     if buf.len() < 2 {
         return None;
     }
-    let b0 = buf[0];
     let b1 = buf[1];
-    let fin = b0 & 0x80 != 0;
-    let opcode = b0 & 0x0f;
     let masked = b1 & 0x80 != 0;
-    let len7 = (b1 & 0x7f) as usize;
     let mut off = 2;
-    let len = match len7 {
+    let len = match b1 & 0x7f {
         126 => {
-            if buf.len() < off + 2 {
-                return None;
-            }
-            let l = u16::from_be_bytes([buf[off], buf[off + 1]]) as usize;
+            let l = u16::from_be_bytes(buf.get(off..off + 2)?.try_into().ok()?) as u64;
             off += 2;
             l
         }
         127 => {
-            if buf.len() < off + 8 {
-                return None;
-            }
-            let l = u64::from_be_bytes(buf[off..off + 8].try_into().ok()?) as usize;
+            let l = u64::from_be_bytes(buf.get(off..off + 8)?.try_into().ok()?);
             off += 8;
             l
         }
-        n => n,
+        n => n as u64,
     };
     let mask = if masked {
-        if buf.len() < off + 4 {
-            return None;
-        }
-        let m = [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]];
+        let m: [u8; 4] = buf.get(off..off + 4)?.try_into().ok()?;
         off += 4;
         Some(m)
     } else {
         None
     };
-    if buf.len() < off + len {
-        return None;
-    }
-    let mut payload = buf[off..off + len].to_vec();
+    Some((off, len, mask))
+}
+
+/// Declared payload length of the frame at the front of `buf`, once its header is complete.
+pub fn declared_len(buf: &[u8]) -> Option<u64> {
+    frame_header(buf).map(|(_, len, _)| len)
+}
+
+/// Parse one frame from the front of `buf`, or `None` if more bytes are needed.
+/// The payload is returned unmasked; `size` still counts the mask bytes.
+pub fn parse_frame(buf: &[u8]) -> Option<Frame> {
+    let (off, len, mask) = frame_header(buf)?;
+    let len = usize::try_from(len).ok()?;
+    let size = off.checked_add(len)?;
+    let mut payload = buf.get(off..size)?.to_vec();
     if let Some(m) = mask {
         for (i, b) in payload.iter_mut().enumerate() {
             *b ^= m[i % 4];
         }
     }
-    Some(Frame { fin, opcode, payload, size: off + len })
+    Some(Frame {
+        fin: buf[0] & 0x80 != 0,
+        opcode: buf[0] & 0x0f,
+        payload,
+        size,
+    })
 }
 
 /// Encode one complete (FIN) frame. `mask` must be `Some` for frames sent
@@ -153,7 +160,12 @@ pub enum Verdict {
 /// it. The relay waits for the answer before forwarding anything else in that
 /// direction (control frames excepted), so messages keep their order.
 pub trait Interceptor: Send + Sync {
-    fn intercept(&self, dir: Direction, opcode: u8, payload: Vec<u8>) -> BoxFuture<'static, Verdict>;
+    fn intercept(
+        &self,
+        dir: Direction,
+        opcode: u8,
+        payload: Vec<u8>,
+    ) -> BoxFuture<'static, Verdict>;
 }
 
 /// What the service hands the relay for one WebSocket stream: where to record
@@ -180,8 +192,18 @@ pub trait Sink: Send + Sync {
 
 /// Forward frames both ways, reassembling and recording text/binary messages,
 /// and writing any injected messages into the matching direction.
-pub async fn relay(client: BoxIo, client_buf: BytesMut, upstream: BoxIo, upstream_buf: BytesMut, session: Session) -> Result<()> {
-    let Session { sink, inject, interceptor } = session;
+pub async fn relay(
+    client: BoxIo,
+    client_buf: BytesMut,
+    upstream: BoxIo,
+    upstream_buf: BytesMut,
+    session: Session,
+) -> Result<()> {
+    let Session {
+        sink,
+        inject,
+        interceptor,
+    } = session;
     let (cr, cw) = tokio::io::split(client);
     let (ur, uw) = tokio::io::split(upstream);
     let cr = Rewind::new(client_buf.freeze(), cr);
@@ -203,8 +225,22 @@ pub async fn relay(client: BoxIo, client_buf: BytesMut, upstream: BoxIo, upstrea
         }
         // Dropping the senders lets the pumps stop polling injections.
     };
-    let c2s = pump(cr, uw, Direction::ClientToServer, sink.clone(), c2s_rx, interceptor.clone());
-    let s2c = pump(ur, cw, Direction::ServerToClient, sink.clone(), s2c_rx, interceptor);
+    let c2s = pump(
+        cr,
+        uw,
+        Direction::ClientToServer,
+        sink.clone(),
+        c2s_rx,
+        interceptor.clone(),
+    );
+    let s2c = pump(
+        ur,
+        cw,
+        Direction::ServerToClient,
+        sink.clone(),
+        s2c_rx,
+        interceptor,
+    );
     let pumps = async { tokio::try_join!(c2s, s2c) };
     tokio::select! {
         r = pumps => { r?; }
@@ -275,7 +311,8 @@ where
                                 holding = false;
                                 match icp.intercept(dir, cur_op, payload.clone()).await {
                                     Verdict::Forward(Some(edited)) if edited != payload => {
-                                        let mask = (dir == Direction::ClientToServer).then(random_mask);
+                                        let mask =
+                                            (dir == Direction::ClientToServer).then(random_mask);
                                         w.write_all(&encode_frame(cur_op, &edited, mask)).await?;
                                         w.flush().await?;
                                         emit(&sink, dir, cur_op, edited, true);
@@ -301,6 +338,13 @@ where
                 }
             }
         }
+        if declared_len(&buf).is_some_and(|n| n > MAX_FRAME) {
+            tracing::warn!(
+                ?dir,
+                "websocket frame larger than {MAX_FRAME} bytes, closing relay"
+            );
+            break;
+        }
         if !mid_message {
             while let Some(inj) = pending.pop_front() {
                 write_injection(&mut w, dir, &sink, inj).await?;
@@ -322,12 +366,25 @@ where
     Ok(())
 }
 
-async fn write_injection<W: AsyncWrite + Unpin>(w: &mut W, dir: Direction, sink: &std::sync::Arc<dyn Sink>, inj: Injection) -> Result<()> {
+async fn write_injection<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    dir: Direction,
+    sink: &std::sync::Arc<dyn Sink>,
+    inj: Injection,
+) -> Result<()> {
     let opcode = if is_data(inj.opcode) { inj.opcode } else { 0x1 };
     let mask = (dir == Direction::ClientToServer).then(random_mask);
-    w.write_all(&encode_frame(opcode, &inj.payload, mask)).await?;
+    w.write_all(&encode_frame(opcode, &inj.payload, mask))
+        .await?;
     w.flush().await?;
-    sink.record(dir, Message { opcode, payload: inj.payload, edited: false });
+    sink.record(
+        dir,
+        Message {
+            opcode,
+            payload: inj.payload,
+            edited: false,
+        },
+    );
     Ok(())
 }
 
@@ -338,9 +395,22 @@ fn push_capped(acc: &mut Vec<u8>, data: &[u8]) {
     }
 }
 
-fn emit(sink: &std::sync::Arc<dyn Sink>, dir: Direction, opcode: u8, payload: Vec<u8>, edited: bool) {
+fn emit(
+    sink: &std::sync::Arc<dyn Sink>,
+    dir: Direction,
+    opcode: u8,
+    payload: Vec<u8>,
+    edited: bool,
+) {
     if is_data(opcode) || opcode == 0x0 {
-        sink.record(dir, Message { opcode: if opcode == 0 { 0x2 } else { opcode }, payload, edited });
+        sink.record(
+            dir,
+            Message {
+                opcode: if opcode == 0 { 0x2 } else { opcode },
+                payload,
+                edited,
+            },
+        );
     }
 }
 
@@ -376,6 +446,15 @@ mod tests {
     #[test]
     fn partial_frame_needs_more() {
         assert!(parse_frame(&[0x81]).is_none());
+        // 64-bit length that overflows `off + len`: must not panic.
+        let hostile = [
+            0x82, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 2, 3, 4, 5,
+        ];
+        assert!(parse_frame(&hostile).is_none());
+        assert_eq!(declared_len(&hostile), Some(u64::MAX));
+        assert!(
+            parse_frame(&[0x82, 0x7f, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xf8]).is_none()
+        );
         assert!(parse_frame(&[0x81, 0x05, b'h']).is_none());
     }
 
@@ -413,10 +492,24 @@ mod tests {
             BytesMut::new(),
             Box::new(upstream_side),
             BytesMut::new(),
-            Session { sink: sink.clone(), inject: Some(rx), interceptor: None },
+            Session {
+                sink: sink.clone(),
+                inject: Some(rx),
+                interceptor: None,
+            },
         ));
-        tx.send(Injection { direction: Direction::ClientToServer, opcode: 0x1, payload: b"to-server".to_vec() }).unwrap();
-        tx.send(Injection { direction: Direction::ServerToClient, opcode: 0x1, payload: b"to-client".to_vec() }).unwrap();
+        tx.send(Injection {
+            direction: Direction::ClientToServer,
+            opcode: 0x1,
+            payload: b"to-server".to_vec(),
+        })
+        .unwrap();
+        tx.send(Injection {
+            direction: Direction::ServerToClient,
+            opcode: 0x1,
+            payload: b"to-client".to_vec(),
+        })
+        .unwrap();
 
         let mut got = vec![0u8; 64];
         let n = server_peer.read(&mut got).await.unwrap();
@@ -434,10 +527,57 @@ mod tests {
         assert!(rec.contains(&(Direction::ServerToClient, b"to-client".to_vec())));
     }
 
+    #[tokio::test]
+    async fn oversized_frame_closes_relay() {
+        let (client_side, mut client_peer) = tokio::io::duplex(64 * 1024);
+        let (upstream_side, mut server_peer) = tokio::io::duplex(64 * 1024);
+        let sink = std::sync::Arc::new(VecSink(Default::default()));
+        let relay_task = tokio::spawn(relay(
+            Box::new(client_side),
+            BytesMut::new(),
+            Box::new(upstream_side),
+            BytesMut::new(),
+            Session {
+                sink,
+                inject: None,
+                interceptor: None,
+            },
+        ));
+        // A header declaring a 2^63-byte payload: the relay must give up, not buffer.
+        client_peer
+            .write_all(&[
+                0x82, 0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 2, 3, 4,
+            ])
+            .await
+            .unwrap();
+        let mut got = [0u8; 16];
+        let n = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            server_peer.read(&mut got),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            n, 0,
+            "upstream side is shut down without receiving the frame"
+        );
+        drop(client_peer);
+        drop(server_peer);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), relay_task)
+            .await
+            .unwrap();
+    }
+
     /// Uppercases "edit-me", drops "drop-me", forwards the rest.
     struct TestInterceptor;
     impl Interceptor for TestInterceptor {
-        fn intercept(&self, _dir: Direction, _op: u8, payload: Vec<u8>) -> BoxFuture<'static, Verdict> {
+        fn intercept(
+            &self,
+            _dir: Direction,
+            _op: u8,
+            payload: Vec<u8>,
+        ) -> BoxFuture<'static, Verdict> {
             Box::pin(async move {
                 match payload.as_slice() {
                     b"edit-me" => Verdict::Forward(Some(b"EDITED".to_vec())),
@@ -458,7 +598,11 @@ mod tests {
             BytesMut::new(),
             Box::new(upstream_side),
             BytesMut::new(),
-            Session { sink: sink.clone(), inject: None, interceptor: Some(std::sync::Arc::new(TestInterceptor)) },
+            Session {
+                sink: sink.clone(),
+                inject: None,
+                interceptor: Some(std::sync::Arc::new(TestInterceptor)),
+            },
         ));
         let m = Some([1, 2, 3, 4]);
         // Client sends: drop-me, edit-me, then "frag" + ping + "mented" in two fragments.
@@ -485,8 +629,16 @@ mod tests {
             rest = &rest[f.size..];
             frames.push((f.opcode, f.fin, f.payload));
         }
-        assert_eq!(frames[0], (0x1, true, b"EDITED".to_vec()), "edited message re-encoded");
-        assert_eq!(frames[1], (0x9, true, b"p".to_vec()), "ping not held behind the fragmented message");
+        assert_eq!(
+            frames[0],
+            (0x1, true, b"EDITED".to_vec()),
+            "edited message re-encoded"
+        );
+        assert_eq!(
+            frames[1],
+            (0x9, true, b"p".to_vec()),
+            "ping not held behind the fragmented message"
+        );
         assert_eq!(frames[2], (0x1, false, b"frag".to_vec()));
         assert_eq!(frames[3], (0x0, true, b"mented".to_vec()));
         assert_ne!(got[1] & 0x80, 0, "re-encoded client frame is masked");
@@ -495,7 +647,13 @@ mod tests {
         drop(server_peer);
         let _ = relay_task.await;
         let rec = sink.0.lock().unwrap();
-        assert_eq!(*rec, vec![(Direction::ClientToServer, b"EDITED".to_vec()), (Direction::ClientToServer, b"fragmented".to_vec())]);
+        assert_eq!(
+            *rec,
+            vec![
+                (Direction::ClientToServer, b"EDITED".to_vec()),
+                (Direction::ClientToServer, b"fragmented".to_vec())
+            ]
+        );
     }
 
     #[test]

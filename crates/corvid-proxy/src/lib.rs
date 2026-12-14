@@ -16,7 +16,10 @@ pub use ca::CertificateAuthority;
 pub use io::{BoxIo, Io, Rewind};
 pub use server::{ApiHandler, Event, Hooks, Proxy, ProxyConfig, TransparentConfig, Verdict};
 pub use upstream::{set_dns_overrides, DnsRule, ProxyKind, ProxyRoute, Target, Upstream};
-pub use ws::{Direction, Injection as WsInjection, Interceptor as WsInterceptor, Message as WsMessage, Session as WsSession, Sink as WsSink, Verdict as WsVerdict};
+pub use ws::{
+    Direction, Injection as WsInjection, Interceptor as WsInterceptor, Message as WsMessage,
+    Session as WsSession, Sink as WsSink, Verdict as WsVerdict,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

@@ -6,6 +6,8 @@
 //! <data>/projects/<uuid>/raw.sqlite    raw request/response bytes (attached as `raw`)
 //! ```
 
+mod ai;
+mod bundle;
 mod cursor;
 mod docs;
 mod files;
@@ -21,6 +23,7 @@ mod upstream;
 mod workspace;
 mod ws;
 
+pub use ai::{AiConversationRow, AiMessageRow, AiUsageRow};
 pub use cursor::Cursor;
 pub use docs::{Doc, Stored};
 pub use files::HostedFileRow;

@@ -1,9 +1,9 @@
 //! Comparer: diff two blobs (paste or send-to from elsewhere) line by line.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
 use gpui_kit::component::input::EditorState;
-use gpui_kit::assets::IconName;
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -28,7 +28,11 @@ pub struct ComparerPage {
 fn normalize(s: &str, ws: bool, case: bool) -> String {
     let mut out = String::with_capacity(s.len());
     for line in s.lines() {
-        let l = if ws { line.split_whitespace().collect::<Vec<_>>().join(" ") } else { line.to_string() };
+        let l = if ws {
+            line.split_whitespace().collect::<Vec<_>>().join(" ")
+        } else {
+            line.to_string()
+        };
         out.push_str(&if case { l.to_lowercase() } else { l });
         out.push('\n');
     }
@@ -55,7 +59,8 @@ impl ComparerPage {
     /// Fill the first empty side (Original, then Modified); with both full the
     /// new text replaces Modified, so two sends in a row compare the two items.
     pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
-        let left_full = self.pending.iter().any(|(right, _)| !right) || !self.left.read(cx).value().trim().is_empty();
+        let left_full = self.pending.iter().any(|(right, _)| !right)
+            || !self.left.read(cx).value().trim().is_empty();
         self.send_side(left_full, text, cx);
     }
 
@@ -67,8 +72,16 @@ impl ComparerPage {
     }
 
     fn compare(&mut self, cx: &mut Context<Self>) {
-        let a = normalize(&self.left.read(cx).value(), self.ignore_ws, self.ignore_case);
-        let b = normalize(&self.right.read(cx).value(), self.ignore_ws, self.ignore_case);
+        let a = normalize(
+            &self.left.read(cx).value(),
+            self.ignore_ws,
+            self.ignore_case,
+        );
+        let b = normalize(
+            &self.right.read(cx).value(),
+            self.ignore_ws,
+            self.ignore_case,
+        );
         if a.trim().is_empty() && b.trim().is_empty() {
             self.status = Some("Paste something on both sides first".into());
             cx.notify();
@@ -94,23 +107,39 @@ impl ComparerPage {
         cx.notify();
     }
 
-    fn side(&self, id: &'static str, title: &'static str, ed: &Entity<EditorState>, color: u32, cx: &App) -> impl IntoElement {
+    fn side(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        ed: &Entity<EditorState>,
+        color: u32,
+        cx: &App,
+    ) -> impl IntoElement {
         let text = ed.read(cx).value().to_string();
-        let meta = format!("{} lines · {}", text.lines().count(), ui::human_bytes(text.len() as i64));
+        let meta = format!(
+            "{} lines · {}",
+            text.lines().count(),
+            ui::human_bytes(text.len() as i64)
+        );
         v_flex()
             .flex_1()
             .min_w_0()
             .child(
                 ui::section_with(
                     title,
-                    h_flex().gap_2().child(div().text_xs().text_color(c(theme::FG_DIM)).child(meta)).child(
-                        Button::new(id)
-                            .icon(IconName::Copy)
-                            .xsmall()
-                            .ghost()
-                            .tooltip("Copy")
-                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))),
-                    ),
+                    h_flex()
+                        .gap_2()
+                        .child(div().text_xs().text_color(c(theme::FG_DIM)).child(meta))
+                        .child(
+                            Button::new(id)
+                                .icon(IconName::Copy)
+                                .xsmall()
+                                .ghost()
+                                .tooltip("Copy")
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                                }),
+                        ),
                 )
                 .border_l_2()
                 .border_color(c(color)),
@@ -123,8 +152,22 @@ impl ComparerPage {
             .items_stretch()
             .flex_1()
             .min_h_0()
-            .child(div().flex_1().min_w_0().flex().border_r_1().border_color(c(theme::LINE)).child(self.side("copy-l", "Original", &self.left, theme::ERR, cx)))
-            .child(div().flex_1().min_w_0().flex().child(self.side("copy-r", "Modified", &self.right, theme::OK, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .border_r_1()
+                    .border_color(c(theme::LINE))
+                    .child(self.side("copy-l", "Original", &self.left, theme::ERR, cx)),
+            )
+            .child(div().flex_1().min_w_0().flex().child(self.side(
+                "copy-r",
+                "Modified",
+                &self.right,
+                theme::OK,
+                cx,
+            )))
     }
 }
 
@@ -160,27 +203,45 @@ impl Render for ComparerPage {
             .child(
                 ui::toolbar()
                     .child(ui::icon(IconName::Replace, 14., theme::ACCENT))
-                    .child(ui::caption(if showing { "Differences" } else { "Paste two blobs, or send them from History / Replay" }))
+                    .child(ui::caption(if showing {
+                        "Differences"
+                    } else {
+                        "Paste two blobs, or send them from History / Replay"
+                    }))
                     .children(stats)
                     .child(div().flex_1())
-                    .when_some(self.status.clone(), |el, s| el.child(div().text_xs().text_color(c(theme::FG_DIM)).child(s)))
-                    .child(ui::chip("ws", "Ignore whitespace", self.ignore_ws).on_click(cx.listener(|this, _, _, cx| {
-                        this.ignore_ws = !this.ignore_ws;
-                        if this.diff.is_some() {
-                            this.compare(cx);
-                        }
-                        cx.notify();
-                    })))
-                    .child(ui::chip("case", "Ignore case", self.ignore_case).on_click(cx.listener(|this, _, _, cx| {
-                        this.ignore_case = !this.ignore_case;
-                        if this.diff.is_some() {
-                            this.compare(cx);
-                        }
-                        cx.notify();
-                    })))
+                    .when_some(self.status.clone(), |el, s| {
+                        el.child(div().text_xs().text_color(c(theme::FG_DIM)).child(s))
+                    })
+                    .child(
+                        ui::chip("ws", "Ignore whitespace", self.ignore_ws).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.ignore_ws = !this.ignore_ws;
+                                if this.diff.is_some() {
+                                    this.compare(cx);
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        ui::chip("case", "Ignore case", self.ignore_case).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.ignore_case = !this.ignore_case;
+                                if this.diff.is_some() {
+                                    this.compare(cx);
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    )
                     .child(
                         Button::new("mode")
-                            .icon(if unified { IconName::Menu } else { IconName::PanelLeft })
+                            .icon(if unified {
+                                IconName::Menu
+                            } else {
+                                IconName::PanelLeft
+                            })
                             .label(if unified { "Unified" } else { "Split" })
                             .small()
                             .ghost()
@@ -190,31 +251,64 @@ impl Render for ComparerPage {
                             })),
                     )
                     .when(!showing, |el| {
-                        el.child(Button::new("swap").icon(IconName::ArrowLeftRight).label("Swap").small().ghost().on_click(cx.listener(|this, _, _, cx| {
-                            this.swap = true;
-                            cx.notify();
-                        })))
-                        .child(Button::new("clear").icon(IconName::Trash).label("Clear").small().ghost().on_click(cx.listener(|this, _, _, cx| {
-                            this.clear = true;
-                            this.stats = None;
-                            this.status = None;
-                            cx.notify();
-                        })))
+                        el.child(
+                            Button::new("swap")
+                                .icon(IconName::ArrowLeftRight)
+                                .label("Swap")
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.swap = true;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("clear")
+                                .icon(IconName::Trash)
+                                .label("Clear")
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear = true;
+                                    this.stats = None;
+                                    this.status = None;
+                                    cx.notify();
+                                })),
+                        )
                     })
                     .when(showing, |el| {
-                        el.child(Button::new("edit").icon(IconName::Pencil).label("Edit inputs").small().ghost().on_click(cx.listener(|this, _, _, cx| {
-                            this.diff = None;
-                            cx.notify();
-                        })))
+                        el.child(
+                            Button::new("edit")
+                                .icon(IconName::Pencil)
+                                .label("Edit inputs")
+                                .small()
+                                .ghost()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.diff = None;
+                                    cx.notify();
+                                })),
+                        )
                     })
-                    .child(Button::new("compare").icon(IconName::Play).label("Compare").small().primary().on_click(cx.listener(|this, _, _, cx| this.compare(cx)))),
+                    .child(
+                        Button::new("compare")
+                            .icon(IconName::Play)
+                            .label("Compare")
+                            .small()
+                            .primary()
+                            .on_click(cx.listener(|this, _, _, cx| this.compare(cx))),
+                    ),
             )
             .child(match &self.diff {
                 None => self.inputs(cx).into_any_element(),
                 Some(state) => div()
                     .flex_1()
                     .min_h_0()
-                    .child(Diff::new(state).line_number(true).syntax_highlight(true).split_ratio(if unified { 1.0 } else { 0.5 }))
+                    .child(
+                        Diff::new(state)
+                            .line_number(true)
+                            .syntax_highlight(true)
+                            .split_ratio(if unified { 1.0 } else { 0.5 }),
+                    )
                     .into_any_element(),
             })
     }
@@ -229,7 +323,11 @@ fn unified_diff(from: &str, to: &str, a: &str, b: &str) -> (String, usize, usize
         .diff_lines(a, b);
     let (n, m) = (a.lines().count(), b.lines().count());
     let (mut added, mut removed, mut same) = (0, 0, 0);
-    let mut out = format!("--- {from}\n+++ {to}\n@@ -1,{} +1,{} @@\n", n.max(1), m.max(1));
+    let mut out = format!(
+        "--- {from}\n+++ {to}\n@@ -1,{} +1,{} @@\n",
+        n.max(1),
+        m.max(1)
+    );
     for change in diff.iter_all_changes() {
         let sign = match change.tag() {
             similar::ChangeTag::Delete => {

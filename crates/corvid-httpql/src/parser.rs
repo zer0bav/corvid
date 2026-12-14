@@ -8,10 +8,18 @@ pub fn parse(input: &str) -> Result<Option<Expr>, Error> {
     if toks.is_empty() {
         return Ok(None);
     }
-    let mut p = Parser { toks, i: 0, end: input.len() };
+    let mut p = Parser {
+        toks,
+        i: 0,
+        end: input.len(),
+    };
     let e = p.or_expr()?;
     if let Some((t, pos)) = p.toks.get(p.i) {
-        return Err(Error::Unexpected { found: format!("{t:?}"), expected: "AND, OR or end of query", pos: *pos });
+        return Err(Error::Unexpected {
+            found: format!("{t:?}"),
+            expected: "AND, OR or end of query",
+            pos: *pos,
+        });
     }
     Ok(Some(e))
 }
@@ -40,7 +48,11 @@ impl Parser {
     fn expect(&mut self, want: Tok, expected: &'static str) -> Result<(), Error> {
         let (t, pos) = self.next(expected)?;
         if t != want {
-            return Err(Error::Unexpected { found: format!("{t:?}"), expected, pos });
+            return Err(Error::Unexpected {
+                found: format!("{t:?}"),
+                expected,
+                pos,
+            });
         }
         Ok(())
     }
@@ -78,18 +90,30 @@ impl Parser {
                 self.expect(Tok::Colon, "':'")?;
                 match self.next("a preset name string")? {
                     (Tok::Str(s), _) => Ok(Expr::Preset(s)),
-                    (t, pos) => Err(Error::Unexpected { found: format!("{t:?}"), expected: "a preset name string", pos }),
+                    (t, pos) => Err(Error::Unexpected {
+                        found: format!("{t:?}"),
+                        expected: "a preset name string",
+                        pos,
+                    }),
                 }
             }
             Tok::Ident(ns) => self.clause(ns),
-            t => Err(Error::Unexpected { found: format!("{t:?}"), expected: "a clause, a string or '('", pos }),
+            t => Err(Error::Unexpected {
+                found: format!("{t:?}"),
+                expected: "a clause, a string or '('",
+                pos,
+            }),
         }
     }
 
     fn ident(&mut self, expected: &'static str) -> Result<String, Error> {
         match self.next(expected)? {
             (Tok::Ident(s), _) => Ok(s),
-            (t, pos) => Err(Error::Unexpected { found: format!("{t:?}"), expected, pos }),
+            (t, pos) => Err(Error::Unexpected {
+                found: format!("{t:?}"),
+                expected,
+                pos,
+            }),
         }
     }
 
@@ -100,13 +124,22 @@ impl Parser {
         let field = Field::lookup(&ns, &name).ok_or_else(|| Error::UnknownField(full.clone()))?;
         self.expect(Tok::Dot, "'.'")?;
         let op_s = self.ident("an operator")?;
-        let op = Op::lookup(&op_s).ok_or_else(|| Error::InvalidOperator { field: full.clone(), op: op_s.clone() })?;
+        let op = Op::lookup(&op_s).ok_or_else(|| Error::InvalidOperator {
+            field: full.clone(),
+            op: op_s.clone(),
+        })?;
         if !op.allowed_for(field.kind()) {
-            return Err(Error::InvalidOperator { field: full, op: op_s });
+            return Err(Error::InvalidOperator {
+                field: full,
+                op: op_s,
+            });
         }
         self.expect(Tok::Colon, "':'")?;
         let (vt, _) = self.next("a value")?;
-        let bad = |reason: &str| Error::InvalidValue { field: full.clone(), reason: reason.into() };
+        let bad = |reason: &str| Error::InvalidValue {
+            field: full.clone(),
+            reason: reason.into(),
+        };
         let value = match (field.kind(), vt) {
             (Kind::Str | Kind::Bytes, Tok::Str(s)) => {
                 if matches!(op, Op::Regex | Op::Nregex) {
@@ -135,16 +168,23 @@ fn regex_check(s: &str) -> Result<(), String> {
     let mut depth = 0i32;
     let mut esc = false;
     for c in s.chars() {
-        if esc { esc = false; continue; }
+        if esc {
+            esc = false;
+            continue;
+        }
         match c {
             '\\' => esc = true,
             '(' => depth += 1,
             ')' => depth -= 1,
             _ => {}
         }
-        if depth < 0 { return Err("unbalanced ')'".into()); }
+        if depth < 0 {
+            return Err("unbalanced ')'".into());
+        }
     }
-    if depth != 0 { return Err("unbalanced '('".into()); }
+    if depth != 0 {
+        return Err("unbalanced '('".into());
+    }
     Ok(())
 }
 

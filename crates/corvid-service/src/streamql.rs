@@ -143,7 +143,10 @@ fn lex(input: &str) -> Result<Vec<Tok>, String> {
             }
             '-' => {
                 // Leading `-` is NOT shorthand, but a `-` inside a word stays part of it.
-                let is_prefix = toks.last().map(|t| matches!(t, Tok::LParen | Tok::And | Tok::Or | Tok::Not)).unwrap_or(true);
+                let is_prefix = toks
+                    .last()
+                    .map(|t| matches!(t, Tok::LParen | Tok::And | Tok::Or | Tok::Not))
+                    .unwrap_or(true);
                 if is_prefix {
                     chars.next();
                     toks.push(Tok::Not);
@@ -296,8 +299,12 @@ fn parse_atom(word: &str) -> Result<Atom, String> {
     };
     match field.as_str() {
         "dir" | "direction" => match value.to_ascii_lowercase().as_str() {
-            "client" | "c" | "c2s" | "out" | "request" | "req" => Ok(Atom::Dir(Dir::ClientToServer)),
-            "server" | "s" | "s2c" | "in" | "response" | "resp" => Ok(Atom::Dir(Dir::ServerToClient)),
+            "client" | "c" | "c2s" | "out" | "request" | "req" => {
+                Ok(Atom::Dir(Dir::ClientToServer))
+            }
+            "server" | "s" | "s2c" | "in" | "response" | "resp" => {
+                Ok(Atom::Dir(Dir::ServerToClient))
+            }
             v => Err(format!("unknown direction {v:?} (use client/server)")),
         },
         "format" | "fmt" => match value.to_ascii_lowercase().as_str() {
@@ -307,7 +314,9 @@ fn parse_atom(word: &str) -> Result<Atom, String> {
         },
         "len" | "length" => parse_len(&value),
         "contains" | "has" => Ok(Atom::Contains(value)),
-        "regex" | "re" | "matches" => Regex::new(&value).map(Atom::Regex).map_err(|e| format!("invalid regex: {e}")),
+        "regex" | "re" | "matches" => Regex::new(&value)
+            .map(Atom::Regex)
+            .map_err(|e| format!("invalid regex: {e}")),
         other => Err(format!("unknown field {other:?}")),
     }
 }
@@ -326,7 +335,10 @@ fn parse_len(value: &str) -> Result<Atom, String> {
     } else {
         (Cmp::Eq, value)
     };
-    let n: usize = num.trim().parse().map_err(|_| format!("len expects a number, got {num:?}"))?;
+    let n: usize = num
+        .trim()
+        .parse()
+        .map_err(|_| format!("len expects a number, got {num:?}"))?;
     Ok(Atom::Len(cmp, n))
 }
 
@@ -352,7 +364,12 @@ mod tests {
     use super::*;
 
     fn view<'a>(dir: &'a str, fmt: &'a str, payload: &'a [u8]) -> MsgView<'a> {
-        MsgView { direction: dir, format: fmt, length: payload.len(), payload }
+        MsgView {
+            direction: dir,
+            format: fmt,
+            length: payload.len(),
+            payload,
+        }
     }
 
     #[test]
@@ -378,15 +395,22 @@ mod tests {
 
     #[test]
     fn len_comparisons() {
-        assert!(parse("len:>3").unwrap().matches(&view("x", "TEXT", b"abcd")));
+        assert!(parse("len:>3")
+            .unwrap()
+            .matches(&view("x", "TEXT", b"abcd")));
         assert!(!parse("len:>3").unwrap().matches(&view("x", "TEXT", b"abc")));
-        assert!(parse("len:<=3").unwrap().matches(&view("x", "TEXT", b"abc")));
-        assert!(parse("len:5").unwrap().matches(&view("x", "TEXT", b"hello")));
+        assert!(parse("len:<=3")
+            .unwrap()
+            .matches(&view("x", "TEXT", b"abc")));
+        assert!(parse("len:5")
+            .unwrap()
+            .matches(&view("x", "TEXT", b"hello")));
     }
 
     #[test]
     fn boolean_and_parens_and_not() {
-        let q = parse("dir:c2s AND (contains:alpha OR contains:beta) AND NOT format:binary").unwrap();
+        let q =
+            parse("dir:c2s AND (contains:alpha OR contains:beta) AND NOT format:binary").unwrap();
         assert!(q.matches(&view("CLIENT_TO_SERVER", "TEXT", b"the alpha one")));
         assert!(q.matches(&view("CLIENT_TO_SERVER", "TEXT", b"the beta one")));
         assert!(!q.matches(&view("CLIENT_TO_SERVER", "TEXT", b"the gamma one")));

@@ -2,14 +2,14 @@
 //! list the ones the server reacts to. Probes are sent via the backend and are not
 //! stored in history.
 
+use corvid_service::model::Connection;
+use corvid_service::paramdiscovery::ParamReport;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{EditorState, Input, InputState};
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gpui_kit::assets::IconName;
-use corvid_service::model::Connection;
-use corvid_service::paramdiscovery::ParamReport;
 
 use crate::backend::BackendHandle;
 use crate::theme::{self, c};
@@ -56,10 +56,33 @@ impl ParamDiscoveryPage {
             cx.notify();
             return;
         }
-        let port: u16 = self.port.read(cx).value().trim().parse().unwrap_or(if self.tls { 443 } else { 80 });
-        let conn = Connection { host, port, is_tls: self.tls, sni: None };
-        let raw = self.request.read(cx).value().replace('\n', "\r\n").into_bytes();
-        let words: Vec<String> = self.words.read(cx).value().lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        let port: u16 = self
+            .port
+            .read(cx)
+            .value()
+            .trim()
+            .parse()
+            .unwrap_or(if self.tls { 443 } else { 80 });
+        let conn = Connection {
+            host,
+            port,
+            is_tls: self.tls,
+            sni: None,
+        };
+        let raw = self
+            .request
+            .read(cx)
+            .value()
+            .replace('\n', "\r\n")
+            .into_bytes();
+        let words: Vec<String> = self
+            .words
+            .read(cx)
+            .value()
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
         if words.is_empty() {
             self.error = Some("Add at least one candidate parameter".into());
             cx.notify();
@@ -69,7 +92,11 @@ impl ParamDiscoveryPage {
         self.error = None;
         self.report = None;
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.discover_params(&conn, &raw, &words).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.discover_params(&conn, &raw, &words)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -92,13 +119,25 @@ impl ParamDiscoveryPage {
             .items_center()
             .border_b_1()
             .border_color(c(theme::LINE))
-            .child(div().text_sm().child(format!("Baseline {} · {} bytes", r.baseline_status, r.baseline_length)))
+            .child(div().text_sm().child(format!(
+                "Baseline {} · {} bytes",
+                r.baseline_status, r.baseline_length
+            )))
             .child(div().flex_1())
-            .child(ui::caption(format!("tested {} · {} reacted", r.tested, r.hits.len())));
+            .child(ui::caption(format!(
+                "tested {} · {} reacted",
+                r.tested,
+                r.hits.len()
+            )));
         if r.hits.is_empty() {
             return v_flex()
                 .child(header)
-                .child(div().p_4().text_color(c(theme::FG_FAINT)).child("No candidate parameters changed the response."))
+                .child(
+                    div()
+                        .p_4()
+                        .text_color(c(theme::FG_FAINT))
+                        .child("No candidate parameters changed the response."),
+                )
                 .into_any_element();
         }
         let rows = r.hits.iter().map(|h| {
@@ -109,29 +148,48 @@ impl ParamDiscoveryPage {
                 .items_center()
                 .border_b_1()
                 .border_color(c(theme::LINE))
-                .child(div().min_w(px(160.)).font_weight(FontWeight::MEDIUM).child(h.name.clone()))
-                .child(ui::tag(h.status.to_string(), c(if h.status_changed { theme::ACCENT } else { theme::FG_DIM })))
+                .child(
+                    div()
+                        .min_w(px(160.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(h.name.clone()),
+                )
+                .child(ui::tag(
+                    h.status.to_string(),
+                    c(if h.status_changed {
+                        theme::ACCENT
+                    } else {
+                        theme::FG_DIM
+                    }),
+                ))
                 .child(ui::caption(format!("{} B", h.length)))
                 .child(div().flex_1())
-                .when(h.reflected, |e| e.child(ui::tag("reflected", c(theme::ERR))))
-                .when(h.status_changed, |e| e.child(ui::tag("status Δ", c(theme::ACCENT))))
-                .when(h.length_changed, |e| e.child(ui::tag("length Δ", c(theme::OK))))
+                .when(h.reflected, |e| {
+                    e.child(ui::tag("reflected", c(theme::ERR)))
+                })
+                .when(h.status_changed, |e| {
+                    e.child(ui::tag("status Δ", c(theme::ACCENT)))
+                })
+                .when(h.length_changed, |e| {
+                    e.child(ui::tag("length Δ", c(theme::OK)))
+                })
         });
-        v_flex().child(header).child(v_flex().children(rows)).into_any_element()
+        v_flex()
+            .child(header)
+            .child(v_flex().children(rows))
+            .into_any_element()
     }
 }
 
 impl Render for ParamDiscoveryPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let running = self.running;
-        h_flex()
-            .size_full()
-            .child(
+        ui::page_split(
+            "paramdiscovery",
+            420.,
+            true,
                 v_flex()
-                    .w(px(420.))
-                    .h_full()
-                    .border_r_1()
-                    .border_color(c(theme::LINE))
+                    .size_full()
                     .child(
                         ui::toolbar()
                             .child(div().w(px(180.)).child(Input::new(&self.host)))
@@ -164,9 +222,7 @@ impl Render for ParamDiscoveryPage {
                     .child(v_flex().flex_1().min_h_0().child(ui::editor(&self.request, false)))
                     .child(ui::section("Candidate parameters"))
                     .child(v_flex().flex_1().min_h_0().child(ui::editor(&self.words, false))),
-            )
-            .child(
-                div().flex_1().min_w_0().h_full().child(match &self.report {
+                div().size_full().child(match &self.report {
                     Some(r) => self.results(r),
                     None => v_flex()
                         .size_full()
@@ -175,6 +231,7 @@ impl Render for ParamDiscoveryPage {
                         .child(if running { ui::empty_state(IconName::Loader, "Probing…", "Each candidate is sent in batches and compared with the baseline response.") } else { ui::empty_state(IconName::ScanSearch, "No results yet", "Set a host, paste a base request and a list of candidate names, then press Run. Parameters that change the response are listed here.") })
                         .into_any_element(),
                 }),
-            )
+            cx,
+        )
     }
 }

@@ -53,23 +53,41 @@ pub struct Entry {
 
 fn domain_label(host: &str, port: i64, tls: bool) -> String {
     let default = if tls { 443 } else { 80 };
-    if port == default { host.to_string() } else { format!("{host}:{port}") }
+    if port == default {
+        host.to_string()
+    } else {
+        format!("{host}:{port}")
+    }
 }
 
 impl Service {
     pub async fn sitemap_roots(&self, scope_id: Option<i64>) -> Result<Vec<Entry>> {
         let p = self.project().await?;
         let scope = match scope_id {
-            Some(id) => Some(p.doc::<crate::Scope>(id).await?.ok_or_else(|| Error::UnknownId(id.to_string()))?.data),
+            Some(id) => Some(
+                p.doc::<crate::Scope>(id)
+                    .await?
+                    .ok_or_else(|| Error::UnknownId(id.to_string()))?
+                    .data,
+            ),
             None => None,
         };
-        Ok(p
-            .sitemap_hosts()
+        Ok(p.sitemap_hosts()
             .await?
             .into_iter()
-            .filter(|h| scope.as_ref().is_none_or(|s| scope::matches(s, &h.host, "/")))
+            .filter(|h| {
+                scope
+                    .as_ref()
+                    .is_none_or(|s| scope::matches(s, &h.host, "/"))
+            })
             .map(|h| {
-                let key = Key { h: h.host.clone(), p: h.port, t: h.is_tls, path: String::new(), m: None };
+                let key = Key {
+                    h: h.host.clone(),
+                    p: h.port,
+                    t: h.is_tls,
+                    path: String::new(),
+                    m: None,
+                };
                 Entry {
                     id: key.encode(),
                     parent_id: None,
@@ -90,12 +108,22 @@ impl Service {
     }
 
     pub async fn sitemap_entry(&self, id: &str) -> Result<Option<Entry>> {
-        let Some(key) = Key::decode(id) else { return Ok(None) };
+        let Some(key) = Key::decode(id) else {
+            return Ok(None);
+        };
         if key.path.is_empty() {
-            return Ok(self.sitemap_roots(None).await?.into_iter().find(|e| e.id == id));
+            return Ok(self
+                .sitemap_roots(None)
+                .await?
+                .into_iter()
+                .find(|e| e.id == id));
         }
         let parent = parent_key(&key);
-        Ok(self.sitemap_children(&parent.encode(), false).await?.into_iter().find(|e| e.id == id))
+        Ok(self
+            .sitemap_children(&parent.encode(), false)
+            .await?
+            .into_iter()
+            .find(|e| e.id == id))
     }
 
     /// Children of an entry; with `all`, every descendant.
@@ -114,18 +142,32 @@ impl Service {
 
 fn parent_key(k: &Key) -> Key {
     let path = if k.m.is_some() {
-        k.path.rsplit_once('/').map(|(a, _)| a.to_string()).unwrap_or_default()
+        k.path
+            .rsplit_once('/')
+            .map(|(a, _)| a.to_string())
+            .unwrap_or_default()
     } else {
-        k.path.rsplit_once('/').map(|(a, _)| a.to_string()).unwrap_or_default()
+        k.path
+            .rsplit_once('/')
+            .map(|(a, _)| a.to_string())
+            .unwrap_or_default()
     };
-    Key { h: k.h.clone(), p: k.p, t: k.t, path, m: None }
+    Key {
+        h: k.h.clone(),
+        p: k.p,
+        t: k.t,
+        path,
+        m: None,
+    }
 }
 
 fn collect(parent: &Key, paths: &[corvid_store::SitemapPath], all: bool, out: &mut Vec<Entry>) {
     let prefix = format!("{}/", parent.path);
     let mut dirs: Vec<String> = Vec::new();
     for sp in paths {
-        let Some(rest) = sp.path.strip_prefix(&prefix) else { continue };
+        let Some(rest) = sp.path.strip_prefix(&prefix) else {
+            continue;
+        };
         let (seg, deeper) = match rest.split_once('/') {
             Some((s, _)) => (s, true),
             None => (rest, false),
@@ -136,11 +178,21 @@ fn collect(parent: &Key, paths: &[corvid_store::SitemapPath], all: bool, out: &m
                 dirs.push(child_path);
             }
         } else {
-            let key = Key { h: parent.h.clone(), p: parent.p, t: parent.t, path: child_path.clone(), m: Some(sp.method.clone()) };
+            let key = Key {
+                h: parent.h.clone(),
+                p: parent.p,
+                t: parent.t,
+                path: child_path.clone(),
+                m: Some(sp.method.clone()),
+            };
             out.push(Entry {
                 id: key.encode(),
                 parent_id: Some(parent.encode()),
-                label: if seg.is_empty() { "/".into() } else { seg.to_string() },
+                label: if seg.is_empty() {
+                    "/".into()
+                } else {
+                    seg.to_string()
+                },
                 kind: EntryKind::Request,
                 has_descendants: false,
                 host: parent.h.clone(),
@@ -155,8 +207,18 @@ fn collect(parent: &Key, paths: &[corvid_store::SitemapPath], all: bool, out: &m
         }
     }
     for d in dirs {
-        let key = Key { h: parent.h.clone(), p: parent.p, t: parent.t, path: d.clone(), m: None };
-        let count = paths.iter().filter(|sp| sp.path.starts_with(&format!("{d}/"))).map(|sp| sp.count).sum();
+        let key = Key {
+            h: parent.h.clone(),
+            p: parent.p,
+            t: parent.t,
+            path: d.clone(),
+            m: None,
+        };
+        let count = paths
+            .iter()
+            .filter(|sp| sp.path.starts_with(&format!("{d}/")))
+            .map(|sp| sp.count)
+            .sum();
         out.push(Entry {
             id: key.encode(),
             parent_id: Some(parent.encode()),
@@ -176,7 +238,11 @@ fn collect(parent: &Key, paths: &[corvid_store::SitemapPath], all: bool, out: &m
             collect(&key, paths, true, out);
         }
     }
-    out.sort_by(|a, b| (a.kind != EntryKind::Directory, &a.label).cmp(&(b.kind != EntryKind::Directory, &b.label)).then(a.path.cmp(&b.path)));
+    out.sort_by(|a, b| {
+        (a.kind != EntryKind::Directory, &a.label)
+            .cmp(&(b.kind != EntryKind::Directory, &b.label))
+            .then(a.path.cmp(&b.path))
+    });
 }
 
 #[cfg(test)]
@@ -184,21 +250,44 @@ mod tests {
     use super::*;
 
     fn sp(path: &str, id: i64) -> corvid_store::SitemapPath {
-        corvid_store::SitemapPath { path: path.into(), method: "GET".into(), latest_id: id, count: 1, status: Some(200) }
+        corvid_store::SitemapPath {
+            path: path.into(),
+            method: "GET".into(),
+            latest_id: id,
+            count: 1,
+            status: Some(200),
+        }
     }
 
     #[test]
     fn tree() {
         let paths = vec![sp("/", 1), sp("/a/b/c.js", 2), sp("/a/x", 3), sp("/z", 4)];
-        let root = Key { h: "h".into(), p: 443, t: true, path: String::new(), m: None };
+        let root = Key {
+            h: "h".into(),
+            p: 443,
+            t: true,
+            path: String::new(),
+            m: None,
+        };
         let mut out = Vec::new();
         collect(&root, &paths, false, &mut out);
         let labels: Vec<_> = out.iter().map(|e| (e.label.as_str(), e.kind)).collect();
-        assert_eq!(labels, vec![("a", EntryKind::Directory), ("/", EntryKind::Request), ("z", EntryKind::Request)]);
+        assert_eq!(
+            labels,
+            vec![
+                ("a", EntryKind::Directory),
+                ("/", EntryKind::Request),
+                ("z", EntryKind::Request)
+            ]
+        );
         let a = out.iter().find(|e| e.label == "a").unwrap();
         let mut kids = Vec::new();
         collect(&Key::decode(&a.id).unwrap(), &paths, true, &mut kids);
         assert_eq!(kids.len(), 3); // b (dir), x, c.js
-        assert_eq!(parent_key(&Key::decode(&kids.iter().find(|k| k.label == "c.js").unwrap().id).unwrap()).path, "/a/b");
+        assert_eq!(
+            parent_key(&Key::decode(&kids.iter().find(|k| k.label == "c.js").unwrap().id).unwrap())
+                .path,
+            "/a/b"
+        );
     }
 }

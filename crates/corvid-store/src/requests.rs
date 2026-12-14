@@ -131,7 +131,11 @@ fn bind(args: &mut SqliteArguments, params: &[Param]) -> Result<()> {
 
 impl Project {
     pub(crate) async fn insert_blob(conn: &mut sqlx::SqliteConnection, data: &[u8]) -> Result<i64> {
-        Ok(sqlx::query("INSERT INTO raw.blobs (data) VALUES (?)").bind(data).execute(conn).await?.last_insert_rowid())
+        Ok(sqlx::query("INSERT INTO raw.blobs (data) VALUES (?)")
+            .bind(data)
+            .execute(conn)
+            .await?
+            .last_insert_rowid())
     }
 
     pub async fn insert_request(&self, r: &NewRequest) -> Result<i64> {
@@ -191,7 +195,10 @@ impl Project {
     }
 
     pub async fn request(&self, id: i64) -> Result<Option<RequestRow>> {
-        let row = sqlx::query(AssertSqlSafe(format!("{SELECT} WHERE r.id = ?"))).bind(id).fetch_optional(&self.pool).await?;
+        let row = sqlx::query(AssertSqlSafe(format!("{SELECT} WHERE r.id = ?")))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
         row.as_ref().map(map_row).transpose()
     }
 
@@ -203,7 +210,12 @@ impl Project {
         row.as_ref().map(map_row).transpose()
     }
 
-    pub async fn set_request_metadata(&self, id: i64, color: Option<&str>, annotation: Option<&str>) -> Result<()> {
+    pub async fn set_request_metadata(
+        &self,
+        id: i64,
+        color: Option<&str>,
+        annotation: Option<&str>,
+    ) -> Result<()> {
         sqlx::query(
             "INSERT INTO requests_metadata (request_id, color, annotation) VALUES (?, ?, ?) \
              ON CONFLICT(request_id) DO UPDATE SET color = excluded.color, annotation = excluded.annotation",
@@ -230,22 +242,46 @@ impl Project {
     }
 
     /// Whether request `id` matches an HTTPQL filter (used for subscriptions).
-    pub async fn request_matches(&self, id: i64, filter: &str, presets: &(dyn Fn(&str) -> Option<String> + Sync)) -> Result<bool> {
-        let args = PageArgs { first: Some(1), filter: Some(format!("row.id.eq:{id} AND ({filter})")), ..Default::default() };
+    pub async fn request_matches(
+        &self,
+        id: i64,
+        filter: &str,
+        presets: &(dyn Fn(&str) -> Option<String> + Sync),
+    ) -> Result<bool> {
+        let args = PageArgs {
+            first: Some(1),
+            filter: Some(format!("row.id.eq:{id} AND ({filter})")),
+            ..Default::default()
+        };
         Ok(!self.requests(&args, presets).await?.items.is_empty())
     }
 
     /// Approximate on-disk size of the project in bytes.
     pub fn size(&self) -> u64 {
         std::fs::read_dir(&self.dir)
-            .map(|d| d.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum())
+            .map(|d| {
+                d.flatten()
+                    .filter_map(|e| e.metadata().ok())
+                    .map(|m| m.len())
+                    .sum()
+            })
             .unwrap_or(0)
     }
 
     /// List requests in ascending id order with Relay-style pagination and an HTTPQL filter.
     /// `presets` resolves `preset:"name"` references.
-    pub async fn requests(&self, args: &PageArgs, presets: &(dyn Fn(&str) -> Option<String> + Sync)) -> Result<Page<RequestRow>> {
-        let (filter_sql, filter_params) = match args.filter.as_deref().map(corvid_httpql::parse).transpose()?.flatten() {
+    pub async fn requests(
+        &self,
+        args: &PageArgs,
+        presets: &(dyn Fn(&str) -> Option<String> + Sync),
+    ) -> Result<Page<RequestRow>> {
+        let (filter_sql, filter_params) = match args
+            .filter
+            .as_deref()
+            .map(corvid_httpql::parse)
+            .transpose()?
+            .flatten()
+        {
             Some(expr) => {
                 let s = compile(&expr, presets)?;
                 (s.where_clause, s.params)
@@ -273,7 +309,9 @@ impl Project {
             params.push(Param::Int(Cursor::decode(c)?.id()?));
         }
         let backwards = args.last.is_some() && args.first.is_none();
-        let limit = if backwards { args.last } else { args.first }.unwrap_or(DEFAULT_PAGE).clamp(0, MAX_PAGE);
+        let limit = if backwards { args.last } else { args.first }
+            .unwrap_or(DEFAULT_PAGE)
+            .clamp(0, MAX_PAGE);
         params.push(Param::Int(limit + 1));
 
         let sql = format!(
@@ -283,7 +321,9 @@ impl Project {
         );
         let mut q_args = SqliteArguments::default();
         bind(&mut q_args, &params)?;
-        let rows = sqlx::query_with(AssertSqlSafe(sql), q_args).fetch_all(&self.pool).await?;
+        let rows = sqlx::query_with(AssertSqlSafe(sql), q_args)
+            .fetch_all(&self.pool)
+            .await?;
         let more = rows.len() as i64 > limit;
         let mut items = rows
             .iter()
@@ -295,8 +335,16 @@ impl Project {
         }
         Ok(Page {
             items,
-            has_next_page: if backwards { args.before.is_some() } else { more },
-            has_previous_page: if backwards { more } else { args.after.is_some() },
+            has_next_page: if backwards {
+                args.before.is_some()
+            } else {
+                more
+            },
+            has_previous_page: if backwards {
+                more
+            } else {
+                args.after.is_some()
+            },
             count,
         })
     }

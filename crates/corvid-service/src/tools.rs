@@ -2,13 +2,16 @@
 //! control, findings, codecs and the local traffic model. Served over MCP by `corvid-api`
 //! and called directly by the desktop assistant's agent mode.
 
+use std::sync::Arc;
+
 use corvid_core::http;
 use corvid_store::{FindingArgs, NewFinding, PageArgs};
 use serde_json::{json, Value};
 
+use crate::ai::AiConfig;
 use crate::intel::{self, EndpointKey};
 use crate::model::{Connection, ReplaySettings};
-use crate::Service;
+use crate::{scope, Scope, Service};
 
 pub const MAX_TEXT: usize = 24 * 1024;
 
@@ -17,7 +20,69 @@ pub const INSTRUCTIONS: &str = "Corvid is an intercepting HTTP(S) proxy. Capture
 resp.code/raw/len/roundtrip; operators eq ne gt gte lt lte cont ncont like nlike regex nregex; strings quoted). \
 Start with list_requests or traffic_overview, inspect with get_request, and use the traffic-model tools \
 (predict_endpoints, risky_requests, find_anomalies, similar_requests, predict_params, next_requests) to decide what to test. \
-send_request and resend_request put real traffic on the wire: only target hosts the user is authorised to test.";
+send_request, resend_request, replay_send, automate_start and workflow_run_active put real traffic on the wire and are \
+refused for targets outside the project's scopes: only target hosts the user is authorised to test. Other tools: \
+sitemap_tree, scopes_list, replay_sessions_list, automate_create/automate_results, tamper_rules_list/tamper_rule_test, \
+oob_payload/oob_interactions (out-of-band callbacks), workflows_list/workflow_run_convert, ws_streams/ws_messages, diff_responses.";
+
+/// Scopes created by an AI tool get this name prefix and do not widen the AI's own
+/// scope until the operator renames them (or lists them in the AI config's scope ids).
+pub const AI_SCOPE_PREFIX: &str = "[AI] ";
+
+/// The scopes that bound AI-sent traffic: the configured ids, else every operator scope.
+pub async fn active_scopes(svc: &Service, cfg: &AiConfig) -> crate::Result<Vec<Scope>> {
+    let all = svc.scopes().await?;
+    Ok(all
+        .into_iter()
+        .filter(|s| {
+            if cfg.scope_ids.is_empty() {
+                !s.name.starts_with(AI_SCOPE_PREFIX)
+            } else {
+                cfg.scope_ids.contains(&s.id)
+            }
+        })
+        .map(|s| s.data)
+        .collect())
+}
+
+/// Refuse a target outside the active scopes (no scopes = no restriction), unless the
+/// AI config explicitly allows out-of-scope traffic.
+pub async fn scope_guard(svc: &Service, host: &str, path: &str) -> Result<(), String> {
+    let cfg = svc.ai_config().await.map_err(e)?;
+    if cfg.allow_out_of_scope {
+        return Ok(());
+    }
+    let scopes = active_scopes(svc, &cfg).await.map_err(e)?;
+    if scopes.is_empty() || scopes.iter().any(|s| scope::matches(s, host, path)) {
+        return Ok(());
+    }
+    let names: Vec<&str> = scopes.iter().map(|s| s.name.as_str()).collect();
+    Err(format!(
+        "blocked: {host}{path} is outside the active scope ({}). Corvid does not send AI or MCP traffic out of scope; \
+         the operator can add the target to a scope or enable \"allow out-of-scope\" in the AI settings.",
+        names.join(", ")
+    ))
+}
+
+/// Path (without query) of a raw request's target, for scope matching.
+pub fn request_path(raw: &[u8]) -> String {
+    let target = http::parse_head(raw)
+        .map(|h| h.start[1].clone())
+        .unwrap_or_default();
+    let target = match target.split_once("://") {
+        Some((_, rest)) => rest
+            .find('/')
+            .map(|i| rest[i..].to_string())
+            .unwrap_or_else(|| "/".into()),
+        None => target,
+    };
+    let path = target.split(['?', '#']).next().unwrap_or("").to_string();
+    if path.starts_with('/') {
+        path
+    } else {
+        format!("/{path}")
+    }
+}
 
 fn tool(name: &str, title: &str, description: &str, schema: Value, read_only: bool) -> Value {
     json!({
@@ -35,7 +100,8 @@ fn obj(props: Value, required: &[&str]) -> Value {
 
 pub fn tools() -> Vec<Value> {
     let filter = json!({ "type": "string", "description": "HTTPQL filter, e.g. req.host.eq:\"example.com\" AND resp.code.gte:400" });
-    let limit = |d: i64, max: i64| json!({ "type": "integer", "minimum": 1, "maximum": max, "default": d });
+    let limit =
+        |d: i64, max: i64| json!({ "type": "integer", "minimum": 1, "maximum": max, "default": d });
     let id = json!({ "type": "integer", "description": "Request id" });
     vec![
         tool("traffic_overview", "Traffic overview", "Hosts seen, request counts and the most frequent endpoints (templated paths).", obj(json!({ "filter": filter, "limit": limit(20, 200) }), &[]), true),
@@ -135,6 +201,130 @@ pub fn tools() -> Vec<Value> {
             true,
         ),
         tool("next_requests", "Next requests", "What usually follows this request's endpoint in the observed flow.", obj(json!({ "id": id, "limit": limit(10, 100) }), &["id"]), true),
+        // ---- automate ----
+        tool(
+            "automate_create",
+            "Create automate session",
+            "Create a fuzzing session: a raw request template with §payload§ markers and one payload list per marker (sniper uses the first list for every marker). Does not send anything; run it with automate_start.",
+            obj(
+                json!({
+                    "name": { "type": "string" },
+                    "host": { "type": "string" },
+                    "port": { "type": "integer" },
+                    "tls": { "type": "boolean", "default": true },
+                    "raw": { "type": "string", "description": "Request template with §markers§ around payload positions" },
+                    "payloads": { "type": "array", "items": { "type": "array", "items": { "type": "string" } }, "description": "One list of payloads per position (or a single list)" },
+                    "mode": { "type": "string", "enum": ["sniper", "battering_ram", "pitchfork", "cluster_bomb"], "default": "sniper" },
+                    "concurrency": { "type": "integer", "minimum": 1, "maximum": 32, "default": 5 },
+                    "delay_ms": { "type": "integer", "minimum": 0, "default": 0 },
+                    "grep": { "type": "string", "description": "Regex flagging interesting responses" },
+                    "extract": { "type": "string", "description": "Regex whose first match is reported per response" }
+                }),
+                &["host", "raw", "payloads"],
+            ),
+            false,
+        ),
+        tool("automate_start", "Start automate session", "Run an automate session (sends every planned request to its target).", obj(json!({ "session_id": { "type": "integer" } }), &["session_id"]), false),
+        tool(
+            "automate_results",
+            "Automate results",
+            "Progress and per-request results of an automate session: payloads, status, length, time, grep/extract hits.",
+            obj(json!({ "session_id": { "type": "integer" }, "limit": limit(100, 1000), "only_flagged": { "type": "boolean", "default": false } }), &["session_id"]),
+            true,
+        ),
+        // ---- replay ----
+        tool("replay_sessions_list", "List replay sessions", "Replay sessions with the target and first line of their active request.", obj(json!({}), &[]), true),
+        tool(
+            "replay_send",
+            "Send replay session",
+            "Send a replay session's current request (optionally replacing its raw request first) and return the response. Creates a new entry in the session.",
+            obj(json!({ "session_id": { "type": "integer" }, "raw": { "type": "string" }, "max_bytes": limit(8192, 262144) }), &["session_id"]),
+            false,
+        ),
+        // ---- sitemap / scopes ----
+        tool(
+            "sitemap_tree",
+            "Sitemap",
+            "The host → directory → request tree. Without parent_id: the hosts; with it: that entry's children.",
+            obj(json!({ "parent_id": { "type": "string" }, "scope_id": { "type": "integer" } }), &[]),
+            true,
+        ),
+        tool("scopes_list", "List scopes", "The project's scopes (allow/deny globs) and which ones bound AI traffic.", obj(json!({}), &[]), true),
+        tool(
+            "scope_create",
+            "Create scope",
+            "Create a scope. It is named with an \"[AI] \" prefix and does not widen what AI tools may reach until the operator renames it.",
+            obj(json!({ "name": { "type": "string" }, "allowlist": { "type": "array", "items": { "type": "string" } }, "denylist": { "type": "array", "items": { "type": "string" } } }), &["name", "allowlist"]),
+            false,
+        ),
+        // ---- tamper (match & replace) ----
+        tool("tamper_rules_list", "List match & replace rules", "Match & replace rules by collection.", obj(json!({}), &[]), true),
+        tool(
+            "tamper_rule_test",
+            "Test match & replace rule",
+            "Apply a rule to a raw message without saving it. section: RequestHeader, RequestBody, RequestPath, RequestQuery, RequestMethod, RequestFirstLine, RequestAll, ResponseBody, ResponseHeader, ResponseStatusCode, ResponseFirstLine, ResponseAll, ... operation (JSON): {\"Raw\":{\"matcher\":{\"Regex\":\"x\"}|{\"Value\":\"x\"}|\"Full\",\"replacer\":{\"Term\":\"y\"}}}, {\"Update\":{\"name\":\"H\",\"replacer\":{\"Term\":\"v\"}}}, {\"Add\":{...}}, {\"Remove\":{\"name\":\"H\"}}.",
+            obj(json!({ "raw": { "type": "string" }, "section": { "type": "string" }, "operation": { "type": "object" } }), &["raw", "section", "operation"]),
+            true,
+        ),
+        tool(
+            "tamper_rule_create",
+            "Create match & replace rule",
+            "Save a match & replace rule (same section/operation format as tamper_rule_test). Created disabled unless enabled is true.",
+            obj(
+                json!({
+                    "name": { "type": "string" },
+                    "section": { "type": "string" },
+                    "operation": { "type": "object" },
+                    "condition": { "type": "string", "description": "HTTPQL condition" },
+                    "collection_id": { "type": "integer" },
+                    "enabled": { "type": "boolean", "default": false }
+                }),
+                &["name", "section", "operation"],
+            ),
+            false,
+        ),
+        // ---- OOB ----
+        tool("oob_payload", "New OOB payload", "A fresh out-of-band hostname (DNS/HTTP callbacks to it are recorded); needs an OOB domain configured.", obj(json!({}), &[]), true),
+        tool(
+            "oob_interactions",
+            "OOB interactions",
+            "Recorded out-of-band DNS/HTTP interactions, optionally for one payload id (correlation).",
+            obj(json!({ "correlation": { "type": "string" }, "limit": limit(50, 500) }), &[]),
+            true,
+        ),
+        // ---- workflows ----
+        tool("workflows_list", "List workflows", "Convert, passive and active workflows with their steps.", obj(json!({}), &[]), true),
+        tool(
+            "workflow_run_convert",
+            "Run convert workflow",
+            "Run a convert workflow over some input text and return the output.",
+            obj(json!({ "id": { "type": "integer" }, "input": { "type": "string" } }), &["id", "input"]),
+            true,
+        ),
+        tool(
+            "workflow_run_active",
+            "Run active workflow",
+            "Run an active workflow against a captured request (it may send traffic) and return its report.",
+            obj(json!({ "id": { "type": "integer" }, "request_id": id }), &["id", "request_id"]),
+            false,
+        ),
+        // ---- WebSocket ----
+        tool("ws_streams", "WebSocket streams", "Captured WebSocket streams, newest first.", obj(json!({ "limit": limit(50, 500) }), &[]), true),
+        tool(
+            "ws_messages",
+            "WebSocket messages",
+            "Messages of a WebSocket stream with their payloads (text, or a note for binary).",
+            obj(json!({ "stream_id": { "type": "integer" }, "limit": limit(50, 500), "max_bytes": limit(2048, 65536) }), &["stream_id"]),
+            true,
+        ),
+        // ---- diff ----
+        tool(
+            "diff_responses",
+            "Diff responses",
+            "Compare the responses of two captured requests: status, length, headers and a line diff of the bodies.",
+            obj(json!({ "a": id, "b": id, "max_lines": limit(200, 2000) }), &["a", "b"]),
+            true,
+        ),
     ]
 }
 
@@ -144,38 +334,35 @@ pub fn tools() -> Vec<Value> {
 
 pub type ToolResult = Result<Value, String>;
 
-fn arg_str<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
+pub(crate) fn arg_str<'a>(a: &'a Value, k: &str) -> Option<&'a str> {
     a.get(k).and_then(Value::as_str)
 }
-fn arg_i64(a: &Value, k: &str) -> Option<i64> {
+pub(crate) fn arg_i64(a: &Value, k: &str) -> Option<i64> {
     a.get(k).and_then(Value::as_i64)
 }
-fn arg_bool(a: &Value, k: &str) -> Option<bool> {
+pub(crate) fn arg_bool(a: &Value, k: &str) -> Option<bool> {
     a.get(k).and_then(Value::as_bool)
 }
-fn need_i64(a: &Value, k: &str) -> Result<i64, String> {
+pub(crate) fn need_i64(a: &Value, k: &str) -> Result<i64, String> {
     arg_i64(a, k).ok_or_else(|| format!("missing integer argument `{k}`"))
 }
-fn need_str<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
+pub(crate) fn need_str<'a>(a: &'a Value, k: &str) -> Result<&'a str, String> {
     arg_str(a, k).ok_or_else(|| format!("missing string argument `{k}`"))
 }
-fn limit(a: &Value, d: i64, max: i64) -> i64 {
+pub(crate) fn limit(a: &Value, d: i64, max: i64) -> i64 {
     arg_i64(a, "limit").unwrap_or(d).clamp(1, max)
 }
-fn e<E: std::fmt::Display>(err: E) -> String {
+pub(crate) fn e<E: std::fmt::Display>(err: E) -> String {
     err.to_string()
 }
 
-fn text(raw: &[u8], max: usize) -> Value {
-    let s = String::from_utf8_lossy(&raw[..raw.len().min(max)]).into_owned();
-    if raw.len() > max {
-        json!(format!("{s}\n…[{} more bytes truncated]", raw.len() - max))
-    } else {
-        json!(s)
-    }
+/// A raw HTTP message as text for a model: head kept, body decoded and clipped
+/// (JSON shortened structurally, binary summarised).
+pub(crate) fn text(raw: &[u8], max: usize) -> Value {
+    json!(crate::ai_context::clip_http(raw, max))
 }
 
-fn row_json(r: &corvid_store::RequestRow) -> Value {
+pub(crate) fn row_json(r: &corvid_store::RequestRow) -> Value {
     json!({
         "id": r.id,
         "method": r.method,
@@ -192,9 +379,22 @@ fn row_json(r: &corvid_store::RequestRow) -> Value {
     })
 }
 
-async fn send(svc: &Service, conn: Connection, raw: Vec<u8>, update_cl: bool, max: usize) -> ToolResult {
-    let settings = ReplaySettings { update_content_length: update_cl, ..Default::default() };
-    let sent = svc.send_raw(&conn, raw, corvid_core::Source::Replay, &settings).await.map_err(e)?;
+async fn send(
+    svc: &Service,
+    conn: Connection,
+    raw: Vec<u8>,
+    update_cl: bool,
+    max: usize,
+) -> ToolResult {
+    scope_guard(svc, &conn.host, &request_path(&raw)).await?;
+    let settings = ReplaySettings {
+        update_content_length: update_cl,
+        ..Default::default()
+    };
+    let sent = svc
+        .send_raw(&conn, raw, corvid_core::Source::Replay, &settings)
+        .await
+        .map_err(e)?;
     Ok(json!({
         "request_id": sent.request_id,
         "status": sent.status,
@@ -212,12 +412,21 @@ fn endpoint_json(k: &EndpointKey) -> Value {
     json!({ "method": k.method, "host": k.host, "template": k.template })
 }
 
-pub async fn call_tool(svc: &Service, name: &str, a: &Value) -> ToolResult {
+pub async fn call_tool(svc: &Arc<Service>, name: &str, a: &Value) -> ToolResult {
+    if let Some(r) = crate::tools_ext::call(svc, name, a).await {
+        return r;
+    }
     match name {
         "traffic_overview" => {
             let snap = snapshot(svc, a).await?;
             let n = limit(a, 20, 200) as usize;
-            let eps: Vec<Value> = snap.model.endpoints(None).into_iter().take(n).map(|(k, c)| json!({ "endpoint": endpoint_json(&k), "count": c })).collect();
+            let eps: Vec<Value> = snap
+                .model
+                .endpoints(None)
+                .into_iter()
+                .take(n)
+                .map(|(k, c)| json!({ "endpoint": endpoint_json(&k), "count": c }))
+                .collect();
             Ok(json!({
                 "requests_analyzed": snap.samples.len(),
                 "hosts": snap.model.hosts().into_iter().map(|(h, c)| json!({ "host": h, "count": c })).collect::<Vec<_>>(),
@@ -227,7 +436,13 @@ pub async fn call_tool(svc: &Service, name: &str, a: &Value) -> ToolResult {
         "list_requests" => {
             let p = svc.project().await.map_err(e)?;
             let presets = svc.presets().await.map_err(e)?;
-            let args = PageArgs { last: Some(limit(a, 50, 500)), filter: arg_str(a, "filter").filter(|f| !f.trim().is_empty()).map(str::to_string), ..Default::default() };
+            let args = PageArgs {
+                last: Some(limit(a, 50, 500)),
+                filter: arg_str(a, "filter")
+                    .filter(|f| !f.trim().is_empty())
+                    .map(str::to_string),
+                ..Default::default()
+            };
             let page = p.requests(&args, &presets).await.map_err(e)?;
             let mut rows: Vec<Value> = page.items.iter().map(|(_, r)| row_json(r)).collect();
             rows.reverse();
@@ -237,7 +452,11 @@ pub async fn call_tool(svc: &Service, name: &str, a: &Value) -> ToolResult {
             let id = need_i64(a, "id")?;
             let max = arg_i64(a, "max_bytes").unwrap_or(8192).clamp(256, 262_144) as usize;
             let p = svc.project().await.map_err(e)?;
-            let r = p.request(id).await.map_err(e)?.ok_or_else(|| format!("no request {id}"))?;
+            let r = p
+                .request(id)
+                .await
+                .map_err(e)?
+                .ok_or_else(|| format!("no request {id}"))?;
             let req = p.raw(r.raw_id).await.map_err(e)?;
             let resp = match &r.response {
                 Some(x) => Some(p.raw(x.raw_id).await.map_err(e)?),
@@ -267,21 +486,51 @@ pub async fn call_tool(svc: &Service, name: &str, a: &Value) -> ToolResult {
         "send_request" => {
             let host = need_str(a, "host")?.to_string();
             let tls = arg_bool(a, "tls").unwrap_or(true);
-            let port = arg_i64(a, "port").map(|p| p as u16).unwrap_or(if tls { 443 } else { 80 });
+            let port = arg_i64(a, "port")
+                .map(|p| p as u16)
+                .unwrap_or(if tls { 443 } else { 80 });
             let raw = http::from_editor(need_str(a, "raw")?);
             let max = arg_i64(a, "max_bytes").unwrap_or(8192).clamp(256, 262_144) as usize;
-            send(svc, Connection { host, port, is_tls: tls, sni: None }, raw, arg_bool(a, "update_content_length").unwrap_or(true), max).await
+            send(
+                svc,
+                Connection {
+                    host,
+                    port,
+                    is_tls: tls,
+                    sni: None,
+                },
+                raw,
+                arg_bool(a, "update_content_length").unwrap_or(true),
+                max,
+            )
+            .await
         }
         "resend_request" => {
             let id = need_i64(a, "id")?;
             let max = arg_i64(a, "max_bytes").unwrap_or(8192).clamp(256, 262_144) as usize;
             let p = svc.project().await.map_err(e)?;
-            let r = p.request(id).await.map_err(e)?.ok_or_else(|| format!("no request {id}"))?;
+            let r = p
+                .request(id)
+                .await
+                .map_err(e)?
+                .ok_or_else(|| format!("no request {id}"))?;
             let raw = match arg_str(a, "raw") {
                 Some(s) => http::from_editor(s),
                 None => p.raw(r.raw_id).await.map_err(e)?,
             };
-            send(svc, Connection { host: r.host, port: r.port as u16, is_tls: r.is_tls, sni: None }, raw, true, max).await
+            send(
+                svc,
+                Connection {
+                    host: r.host,
+                    port: r.port as u16,
+                    is_tls: r.is_tls,
+                    sni: None,
+                },
+                raw,
+                true,
+                max,
+            )
+            .await
         }
         "intercept_status" => {
             let held: Vec<Value> = svc
@@ -303,15 +552,28 @@ pub async fn call_tool(svc: &Service, name: &str, a: &Value) -> ToolResult {
         "intercept_forward" => {
             let id = need_i64(a, "id")? as u64;
             let ok = svc.forward_intercept(id, arg_str(a, "raw").map(http::from_editor), true);
-            if ok { Ok(json!({ "forwarded": id })) } else { Err(format!("no held message {id}")) }
+            if ok {
+                Ok(json!({ "forwarded": id }))
+            } else {
+                Err(format!("no held message {id}"))
+            }
         }
         "intercept_drop" => {
             let id = need_i64(a, "id")? as u64;
-            if svc.drop_intercept(id) { Ok(json!({ "dropped": id })) } else { Err(format!("no held message {id}")) }
+            if svc.drop_intercept(id) {
+                Ok(json!({ "dropped": id }))
+            } else {
+                Err(format!("no held message {id}"))
+            }
         }
         "list_findings" => {
             let p = svc.project().await.map_err(e)?;
-            let args = FindingArgs { first: Some(limit(a, 50, 500)), reporter: arg_str(a, "reporter").map(str::to_string), descending: true, ..Default::default() };
+            let args = FindingArgs {
+                first: Some(limit(a, 50, 500)),
+                reporter: arg_str(a, "reporter").map(str::to_string),
+                descending: true,
+                ..Default::default()
+            };
             let page = p.findings(&args).await.map_err(e)?;
             let rows: Vec<Value> = page
                 .items
@@ -344,30 +606,50 @@ pub async fn call_tool(svc: &Service, name: &str, a: &Value) -> ToolResult {
         }
         "predict_endpoints" => {
             let snap = snapshot(svc, a).await?;
-            Ok(json!({ "predictions": snap.model.predict_endpoints(arg_str(a, "host"), limit(a, 30, 300) as usize) }))
+            Ok(
+                json!({ "predictions": snap.model.predict_endpoints(arg_str(a, "host"), limit(a, 30, 300) as usize) }),
+            )
         }
         "risky_requests" => {
             let snap = snapshot(svc, a).await?;
-            let kinds: Vec<String> = a.get("kinds").and_then(Value::as_array).map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let kinds: Vec<String> = a
+                .get("kinds")
+                .and_then(Value::as_array)
+                .map(|v| {
+                    v.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
             let n = limit(a, 50, 500) as usize;
             let out: Vec<Value> = snap
                 .model
                 .risky(&snap.samples, usize::MAX)
                 .into_iter()
-                .filter(|r| kinds.is_empty() || r.tags.iter().any(|t| kinds.iter().any(|k| k == t.kind)))
+                .filter(|r| {
+                    kinds.is_empty() || r.tags.iter().any(|t| kinds.iter().any(|k| k == t.kind))
+                })
                 .take(n)
                 .map(|r| json!(r))
                 .collect();
-            Ok(json!({ "requests": out, "note": "one entry per endpoint and tag set; `similar` counts the other requests it stands for" }))
+            Ok(
+                json!({ "requests": out, "note": "one entry per endpoint and tag set; `similar` counts the other requests it stands for" }),
+            )
         }
         "find_anomalies" => {
             let snap = snapshot(svc, a).await?;
-            Ok(json!({ "anomalies": snap.model.anomalies(&snap.samples, limit(a, 30, 300) as usize) }))
+            Ok(
+                json!({ "anomalies": snap.model.anomalies(&snap.samples, limit(a, 30, 300) as usize) }),
+            )
         }
         "similar_requests" | "predict_params" | "next_requests" => {
             let id = need_i64(a, "id")?;
             let snap = snapshot(svc, &json!({})).await?;
-            let key = snap.model.endpoint_of(id).cloned().ok_or_else(|| format!("request {id} is not among the analysed requests"))?;
+            let key = snap
+                .model
+                .endpoint_of(id)
+                .cloned()
+                .ok_or_else(|| format!("request {id} is not among the analysed requests"))?;
             Ok(match name {
                 "similar_requests" => {
                     let sims: Vec<Value> = snap
@@ -381,8 +663,12 @@ pub async fn call_tool(svc: &Service, name: &str, a: &Value) -> ToolResult {
                         .collect();
                     json!({ "endpoint": endpoint_json(&key), "similar": sims })
                 }
-                "predict_params" => json!({ "endpoint": endpoint_json(&key), "params": snap.model.predict_params(&key, limit(a, 25, 200) as usize) }),
-                _ => json!({ "endpoint": endpoint_json(&key), "next": snap.model.next_requests(&key, limit(a, 10, 100) as usize) }),
+                "predict_params" => {
+                    json!({ "endpoint": endpoint_json(&key), "params": snap.model.predict_params(&key, limit(a, 25, 200) as usize) })
+                }
+                _ => {
+                    json!({ "endpoint": endpoint_json(&key), "next": snap.model.next_requests(&key, limit(a, 10, 100) as usize) })
+                }
             })
         }
         other => Err(format!("unknown tool `{other}`")),
@@ -408,4 +694,3 @@ mod tests {
         assert_eq!(n, names.len());
     }
 }
-

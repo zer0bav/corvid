@@ -1,28 +1,47 @@
-//! Settings: CA certificate export, instance information, and upstream proxies.
+//! Settings: CA certificate export, listeners, upstream proxies, DNS,
+//! storage, appearance and instance information.
 
+use corvid_service::dns::{DnsOverrideConfig, DnsOverrideRule};
+use corvid_service::transparent::InvisibleProxyConfig;
+use corvid_store::{NewUpstreamProxy, UpstreamProxyRow};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use corvid_service::dns::{DnsOverrideConfig, DnsOverrideRule};
-use corvid_service::transparent::InvisibleProxyConfig;
-use corvid_store::{NewUpstreamProxy, UpstreamProxyRow};
 
 use crate::app::recv;
 use crate::backend::BackendHandle;
-use crate::theme::{self, c, ca};
-use gpui_kit::assets::IconName;
+use crate::theme::{self, c};
 use crate::ui;
+use crate::ui_state;
+use gpui_kit::assets::IconName;
 
 /// The settings categories, in the order of the left-hand list.
-const TABS: [(&str, IconName, &str); 7] = [
-    ("CA certificate", IconName::ShieldCheck, "Trust the proxy for HTTPS"),
-    ("Proxy listener", IconName::Radio, "Where the proxy and API listen"),
-    ("Upstream proxy", IconName::Waypoints, "Chain through HTTP or SOCKS5"),
-    ("Invisible proxy", IconName::EyeOff, "Transparent interception"),
+const TABS: [(&str, IconName, &str); 8] = [
+    (
+        "CA certificate",
+        IconName::ShieldCheck,
+        "Trust the proxy for HTTPS",
+    ),
+    (
+        "Proxy listener",
+        IconName::Radio,
+        "Where the proxy and API listen",
+    ),
+    (
+        "Upstream proxy",
+        IconName::Waypoints,
+        "Chain through HTTP or SOCKS5",
+    ),
+    (
+        "Invisible proxy",
+        IconName::EyeOff,
+        "Transparent interception",
+    ),
     ("DNS overrides", IconName::Globe, "Pin hosts to addresses"),
     ("Storage", IconName::Database, "Data directory and projects"),
+    ("Appearance", IconName::Palette, "Theme and accent colour"),
     ("About", IconName::Info, "Version and keyboard shortcuts"),
 ];
 
@@ -56,18 +75,30 @@ pub struct SettingsPage {
 
 impl SettingsPage {
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let p_host = cx.new(|cx| InputState::new(window, cx).placeholder("proxy host, e.g. 127.0.0.1"));
+        let p_host =
+            cx.new(|cx| InputState::new(window, cx).placeholder("proxy host, e.g. 127.0.0.1"));
         let p_port = cx.new(|cx| InputState::new(window, cx).placeholder("port"));
         let p_user = cx.new(|cx| InputState::new(window, cx).placeholder("username (optional)"));
         let p_pass = cx.new(|cx| InputState::new(window, cx).placeholder("password (optional)"));
         let ivp_listen = cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1:8081"));
         let ivp_tls = cx.new(|cx| InputState::new(window, cx).placeholder("443"));
         let ivp_http = cx.new(|cx| InputState::new(window, cx).placeholder("80"));
-        let dns_host = cx.new(|cx| InputState::new(window, cx).placeholder("host, e.g. api.example.com or *.example.com"));
+        let dns_host = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("host, e.g. api.example.com or *.example.com")
+        });
         let dns_ip = cx.new(|cx| InputState::new(window, cx).placeholder("IP, e.g. 203.0.113.10"));
         let mut this = SettingsPage {
             // Dev hook: CORVID_SETTINGS_TAB=<index> opens a category directly.
-            tab: std::env::var("CORVID_SETTINGS_TAB").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
+            // Accepts an index or a category title ("appearance").
+            tab: std::env::var("CORVID_SETTINGS_TAB")
+                .ok()
+                .and_then(|s| {
+                    s.parse().ok().or_else(|| {
+                        TABS.iter()
+                            .position(|(t, _, _)| t.eq_ignore_ascii_case(s.trim()))
+                    })
+                })
+                .unwrap_or(0),
             backend,
             status: None,
             proxies: Vec::new(),
@@ -98,7 +129,9 @@ impl SettingsPage {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.upstream_proxies().await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.upstream_proxies().await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -114,14 +147,21 @@ impl SettingsPage {
     fn reload_ivp(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
         let fut = self.backend.call(async move {
-            let cfg = svc.invisible_proxy_config().await.map_err(|e| e.to_string())?;
+            let cfg = svc
+                .invisible_proxy_config()
+                .await
+                .map_err(|e| e.to_string())?;
             Ok::<_, String>((cfg, svc.invisible_proxy_running().map(|a| a.to_string())))
         });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
                 if let Ok((cfg, bound)) = r {
-                    this.pending_ivp = Some((cfg.listen.clone(), cfg.tls_port.to_string(), cfg.http_port.to_string()));
+                    this.pending_ivp = Some((
+                        cfg.listen.clone(),
+                        cfg.tls_port.to_string(),
+                        cfg.http_port.to_string(),
+                    ));
                     this.ivp = cfg;
                     this.ivp_bound = bound;
                 }
@@ -133,12 +173,37 @@ impl SettingsPage {
 
     fn save_ivp(&mut self, enabled: bool, cx: &mut Context<Self>) {
         let listen = self.ivp_listen.read(cx).value().trim().to_string();
-        let listen = if listen.is_empty() { self.ivp.listen.clone() } else { listen };
-        let tls_port = self.ivp_tls.read(cx).value().trim().parse().unwrap_or(self.ivp.tls_port);
-        let http_port = self.ivp_http.read(cx).value().trim().parse().unwrap_or(self.ivp.http_port);
-        let cfg = InvisibleProxyConfig { enabled, listen, tls_port, http_port };
+        let listen = if listen.is_empty() {
+            self.ivp.listen.clone()
+        } else {
+            listen
+        };
+        let tls_port = self
+            .ivp_tls
+            .read(cx)
+            .value()
+            .trim()
+            .parse()
+            .unwrap_or(self.ivp.tls_port);
+        let http_port = self
+            .ivp_http
+            .read(cx)
+            .value()
+            .trim()
+            .parse()
+            .unwrap_or(self.ivp.http_port);
+        let cfg = InvisibleProxyConfig {
+            enabled,
+            listen,
+            tls_port,
+            http_port,
+        };
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.set_invisible_proxy_config(cfg).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.set_invisible_proxy_config(cfg)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -157,7 +222,9 @@ impl SettingsPage {
 
     fn reload_dns(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.dns_overrides().await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.dns_overrides().await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -173,7 +240,11 @@ impl SettingsPage {
     /// Persist the current local rule set (add/toggle/remove all route through here).
     fn save_dns(&mut self, rules: Vec<DnsOverrideRule>, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.set_dns_overrides(DnsOverrideConfig { rules }).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.set_dns_overrides(DnsOverrideConfig { rules })
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -204,7 +275,11 @@ impl SettingsPage {
             return;
         }
         let mut rules = self.dns_rules.clone();
-        rules.push(DnsOverrideRule { host, ip, enabled: true });
+        rules.push(DnsOverrideRule {
+            host,
+            ip,
+            enabled: true,
+        });
         self.save_dns(rules, cx);
     }
 
@@ -229,9 +304,15 @@ impl SettingsPage {
         cx.spawn(async move |this, cx| {
             while let Ok(ev) = recv(&mut rx).await {
                 let r = match ev {
-                    corvid_service::ServiceEvent::UpstreamProxiesChanged => this.update(cx, |this, cx| this.reload(cx)),
-                    corvid_service::ServiceEvent::TransparentProxyChanged => this.update(cx, |this, cx| this.reload_ivp(cx)),
-                    corvid_service::ServiceEvent::DnsOverridesChanged => this.update(cx, |this, cx| this.reload_dns(cx)),
+                    corvid_service::ServiceEvent::UpstreamProxiesChanged => {
+                        this.update(cx, |this, cx| this.reload(cx))
+                    }
+                    corvid_service::ServiceEvent::TransparentProxyChanged => {
+                        this.update(cx, |this, cx| this.reload_ivp(cx))
+                    }
+                    corvid_service::ServiceEvent::DnsOverridesChanged => {
+                        this.update(cx, |this, cx| this.reload_dns(cx))
+                    }
                     _ => continue,
                 };
                 if r.is_err() {
@@ -244,18 +325,29 @@ impl SettingsPage {
 
     fn export(&mut self, der: bool, cx: &mut Context<Self>) {
         let ca = &self.backend.server.proxy.ca;
-        let (data, name) = if der { (ca.cert_der().to_vec(), "corvid-ca.der") } else { (ca.cert_pem().as_bytes().to_vec(), "corvid-ca.crt") };
-        let dir = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default().join("Downloads");
+        let (data, name) = if der {
+            (ca.cert_der().to_vec(), "corvid-ca.der")
+        } else {
+            (ca.cert_pem().as_bytes().to_vec(), "corvid-ca.crt")
+        };
+        let dir = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default()
+            .join("Downloads");
         let path = dir.join(name);
-        self.status = Some(match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, data)) {
-            Ok(()) => format!("Saved {}", path.display()).into(),
-            Err(e) => format!("Could not save {}: {e}", path.display()).into(),
-        });
+        self.status = Some(
+            match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, data)) {
+                Ok(()) => format!("Saved {}", path.display()).into(),
+                Err(e) => format!("Could not save {}: {e}", path.display()).into(),
+            },
+        );
         cx.notify();
     }
 
     fn copy_pem(&mut self, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(self.backend.server.proxy.ca.cert_pem().to_string()));
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            self.backend.server.proxy.ca.cert_pem().to_string(),
+        ));
         self.status = Some("CA certificate copied to the clipboard".into());
         cx.notify();
     }
@@ -275,7 +367,11 @@ impl SettingsPage {
         };
         let user = self.p_user.read(cx).value().trim().to_string();
         let pass = self.p_pass.read(cx).value().to_string();
-        let (auth_user, auth_pass) = if user.is_empty() { (None, None) } else { (Some(user), Some(pass)) };
+        let (auth_user, auth_pass) = if user.is_empty() {
+            (None, None)
+        } else {
+            (Some(user), Some(pass))
+        };
         let new = NewUpstreamProxy {
             kind: self.p_kind.to_string(),
             enabled: true,
@@ -291,7 +387,11 @@ impl SettingsPage {
         };
         self.p_error = None;
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.create_upstream_proxy(new).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.create_upstream_proxy(new)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -307,7 +407,11 @@ impl SettingsPage {
 
     fn toggle_proxy(&mut self, id: i64, enabled: bool, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.set_upstream_proxy_enabled(id, enabled).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.set_upstream_proxy_enabled(id, enabled)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let _ = fut.await;
             let _ = this.update(cx, |this, cx| this.reload(cx));
@@ -317,15 +421,87 @@ impl SettingsPage {
 
     fn remove_proxy(&mut self, id: i64, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.delete_upstream_proxy(id).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.delete_upstream_proxy(id)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
-            let _ = fut.await;
-            let _ = this.update(cx, |this, cx| this.reload(cx));
+            let r = fut.await.and_then(|r| r);
+            let _ = this.update(cx, |this, cx| {
+                this.p_error = r
+                    .err()
+                    .map(|e| format!("Could not remove the proxy: {e}").into());
+                this.reload(cx);
+            });
         })
         .detach();
     }
 
-    fn kind_button(&self, kind: &'static str, label: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Switch palette and/or accent and remember the choice.
+    fn set_appearance(&mut self, mode: theme::Mode, accent: theme::Accent, cx: &mut Context<Self>) {
+        theme::set(mode, accent, cx);
+        ui_state::update(cx, |s| {
+            s.mode = mode;
+            s.accent = accent;
+        });
+        cx.notify();
+    }
+
+    fn appearance(&self, cx: &mut Context<Self>) -> Div {
+        let mode = theme::mode();
+        let accent = theme::accent();
+        let mode_button = |m: theme::Mode, label: &'static str, name: IconName| {
+            let on = mode == m;
+            Button::new(label)
+                .icon(name)
+                .label(label)
+                .small()
+                .when(on, |b| b.primary())
+                .when(!on, |b| b.ghost())
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.set_appearance(m, theme::accent(), cx)),
+                )
+        };
+        let swatches = theme::Accent::ALL.iter().map(|&a| {
+            let on = a == accent;
+            h_flex()
+                .id(SharedString::from(format!("accent-{}", a.label())))
+                .h(px(30.))
+                .px_2()
+                .gap_2()
+                .items_center()
+                .cursor_pointer()
+                .border_1()
+                .border_color(if on { c(theme::FG_DIM) } else { c(theme::LINE) })
+                .when(on, |e| e.bg(c(theme::BG_2)))
+                .hover(|e| e.bg(c(theme::BG_2)))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.set_appearance(theme::mode(), a, cx)),
+                )
+                .child(div().size(px(14.)).bg(gpui_kit::rgb(a.value(mode))))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(c(if on { theme::FG } else { theme::FG_DIM }))
+                        .child(a.label()),
+                )
+        });
+        section("Appearance")
+            .child(div().text_color(c(theme::FG_DIM)).child("Dark is the default. The choice is saved with the window layout and applies at once."))
+            .child(ui::caption("THEME"))
+            .child(h_flex().gap_2().child(mode_button(theme::Mode::Dark, "Dark", IconName::Moon)).child(mode_button(theme::Mode::Light, "Light", IconName::Sun)))
+            .child(ui::caption("ACCENT"))
+            .child(h_flex().gap_2().flex_wrap().children(swatches))
+            .child(ui::caption("Tip: the command palette (Ctrl K) has \"Switch to light/dark theme\"."))
+    }
+
+    fn kind_button(
+        &self,
+        kind: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let active = self.p_kind == kind;
         Button::new(label)
             .label(label)
@@ -342,13 +518,21 @@ impl SettingsPage {
         let rows = self.proxies.iter().map(|p| {
             let id = p.id;
             let enabled = p.enabled;
-            let label = format!("{}://{}:{}", if p.kind == "socks5" { "socks5" } else { "http" }, p.host, p.port);
+            let label = format!(
+                "{}://{}:{}",
+                if p.kind == "socks5" { "socks5" } else { "http" },
+                p.host,
+                p.port
+            );
             let auth = p.auth_user.clone();
             h_flex()
                 .py_1()
                 .gap_2()
                 .items_center()
-                .child(ui::tag(if enabled { "on" } else { "off" }, c(if enabled { theme::OK } else { theme::FG_FAINT })))
+                .child(ui::tag(
+                    if enabled { "on" } else { "off" },
+                    c(if enabled { theme::OK } else { theme::FG_FAINT }),
+                ))
                 .child(div().min_w(px(240.)).child(label))
                 .when_some(auth, |el, u| el.child(ui::caption(format!("auth: {u}"))))
                 .child(div().flex_1())
@@ -357,9 +541,27 @@ impl SettingsPage {
                         .label(if enabled { "Disable" } else { "Enable" })
                         .small()
                         .ghost()
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_proxy(id, !enabled, cx))),
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.toggle_proxy(id, !enabled, cx)),
+                        ),
                 )
-                .child(Button::new(("rm", id as usize)).icon(IconName::Trash).label("Remove").small().ghost().on_click(cx.listener(move |this, _, _, cx| this.remove_proxy(id, cx))))
+                .child(
+                    Button::new(("rm", id as usize))
+                        .icon(IconName::Trash)
+                        .label("Remove")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            ui::confirm(
+                                window,
+                                cx,
+                                "Remove upstream proxy?",
+                                "Outbound traffic will stop going through this proxy.",
+                                "Remove",
+                                move |this, _, cx| this.remove_proxy(id, cx),
+                            );
+                        })),
+                )
         });
         v_flex().gap_1().children(rows)
     }
@@ -371,10 +573,18 @@ impl SettingsPage {
                 .py_1()
                 .gap_2()
                 .items_center()
-                .child(ui::tag(if enabled { "on" } else { "off" }, c(if enabled { theme::OK } else { theme::FG_FAINT })))
+                .child(ui::tag(
+                    if enabled { "on" } else { "off" },
+                    c(if enabled { theme::OK } else { theme::FG_FAINT }),
+                ))
                 .child(div().min_w(px(240.)).child(r.host.clone()))
                 .child(ui::caption("→"))
-                .child(div().min_w(px(140.)).text_color(c(theme::ACCENT)).child(r.ip.clone()))
+                .child(
+                    div()
+                        .min_w(px(140.))
+                        .text_color(c(theme::ACCENT))
+                        .child(r.ip.clone()),
+                )
                 .child(div().flex_1())
                 .child(
                     Button::new(("dns-tgl", idx))
@@ -383,7 +593,23 @@ impl SettingsPage {
                         .ghost()
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle_dns_rule(idx, cx))),
                 )
-                .child(Button::new(("dns-rm", idx)).icon(IconName::Trash).label("Remove").small().ghost().on_click(cx.listener(move |this, _, _, cx| this.remove_dns_rule(idx, cx))))
+                .child(
+                    Button::new(("dns-rm", idx))
+                        .icon(IconName::Trash)
+                        .label("Remove")
+                        .small()
+                        .ghost()
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            ui::confirm(
+                                window,
+                                cx,
+                                "Remove DNS override?",
+                                "The host will resolve normally again.",
+                                "Remove",
+                                move |this, _, cx| this.remove_dns_rule(idx, cx),
+                            );
+                        })),
+                )
         });
         v_flex().gap_1().children(rows)
     }
@@ -391,7 +617,11 @@ impl SettingsPage {
 
 /// A settings card: icon + title header, then content.
 fn section(title: &'static str) -> Div {
-    let (_, name, hint) = TABS.iter().find(|(t, _, _)| *t == title).copied().unwrap_or((title, IconName::Settings, ""));
+    let (_, name, hint) = TABS
+        .iter()
+        .find(|(t, _, _)| *t == title)
+        .copied()
+        .unwrap_or((title, IconName::Settings, ""));
     v_flex()
         .gap_3()
         .p_5()
@@ -409,7 +639,13 @@ fn section(title: &'static str) -> Div {
                 .child(ui::icon_box(name, theme::ACCENT, 34.))
                 .child(
                     v_flex()
-                        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(c(theme::FG)).child(title))
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(theme::FG))
+                                .child(title),
+                        )
                         .child(ui::caption(hint)),
                 ),
         )
@@ -418,9 +654,12 @@ fn section(title: &'static str) -> Div {
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some((listen, tls, http)) = self.pending_ivp.take() {
-            self.ivp_listen.update(cx, |s, cx| s.set_value(listen, window, cx));
-            self.ivp_tls.update(cx, |s, cx| s.set_value(tls, window, cx));
-            self.ivp_http.update(cx, |s, cx| s.set_value(http, window, cx));
+            self.ivp_listen
+                .update(cx, |s, cx| s.set_value(listen, window, cx));
+            self.ivp_tls
+                .update(cx, |s, cx| s.set_value(tls, window, cx));
+            self.ivp_http
+                .update(cx, |s, cx| s.set_value(http, window, cx));
         }
         let addr = self.backend.listen();
         let data = self.backend.server.data_path.display().to_string();
@@ -428,7 +667,10 @@ impl Render for SettingsPage {
         let ivp_enabled = self.ivp.enabled;
         let ivp_status = match (&ivp_enabled, &self.ivp_bound) {
             (true, Some(b)) => (format!("Intercepting on {b}"), theme::OK),
-            (true, None) => ("Enabled, but the listener is not bound (check the address).".to_string(), theme::ERR),
+            (true, None) => (
+                "Enabled, but the listener is not bound (check the address).".to_string(),
+                theme::ERR,
+            ),
             (false, _) => ("Disabled.".to_string(), theme::FG_FAINT),
         };
         let cards: Vec<AnyElement> = vec![
@@ -538,6 +780,7 @@ impl Render for SettingsPage {
                             .child(Button::new("copy-data").icon(IconName::Copy).ghost().xsmall().tooltip("Copy path").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(data.clone())))),
                     )
                     .into_any_element(),
+                self.appearance(cx).into_any_element(),
                 section("About")
                     .child(
                         h_flex()
@@ -587,19 +830,44 @@ impl Render for SettingsPage {
                             .items_center()
                             .cursor_pointer()
                             .border_l_2()
-                            .border_color(if active { c(theme::ACCENT) } else { gpui_kit::transparent_black() })
-                            .when(active, |e| e.bg(ca(theme::ACCENT, 0.10)))
-                            .hover(|e| e.bg(c(theme::BG_2)))
+                            .border_color(if active {
+                                c(theme::ACCENT)
+                            } else {
+                                gpui_kit::transparent_black()
+                            })
+                            .when(active, |e| e.bg(theme::selection()))
+                            .when(!active, |e| e.hover(|e| e.bg(c(theme::BG_2))))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.tab = i;
                                 cx.notify();
                             }))
-                            .child(ui::icon(*name, 15., if active { theme::ACCENT } else { theme::FG_DIM }))
+                            .child(ui::icon(
+                                *name,
+                                15.,
+                                if active { theme::ACCENT } else { theme::FG_DIM },
+                            ))
                             .child(
                                 v_flex()
                                     .min_w_0()
-                                    .child(div().text_sm().text_color(c(if active { theme::FG } else { theme::FG_DIM })).child(*title))
-                                    .child(div().text_xs().text_color(c(theme::FG_FAINT)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(*hint)),
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(c(if active {
+                                                theme::FG
+                                            } else {
+                                                theme::FG_SOFT
+                                            }))
+                                            .child(*title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(c(theme::FG_FAINT))
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .child(*hint),
+                                    ),
                             )
                     })),
             )

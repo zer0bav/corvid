@@ -36,8 +36,15 @@ pub async fn handle(st: &ApiState, msg: &Value) -> Option<Value> {
     let params = msg.get("params").cloned().unwrap_or(Value::Null);
     Some(match method {
         "initialize" => {
-            let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(VERSIONS[0]);
-            let version = if VERSIONS.contains(&asked) { asked } else { VERSIONS[0] };
+            let asked = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or(VERSIONS[0]);
+            let version = if VERSIONS.contains(&asked) {
+                asked
+            } else {
+                VERSIONS[0]
+            };
             rpc_ok(
                 id,
                 json!({
@@ -55,17 +62,30 @@ pub async fn handle(st: &ApiState, msg: &Value) -> Option<Value> {
             if !tools().iter().any(|t| t["name"] == name) {
                 return Some(rpc_error(id, -32602, &format!("unknown tool `{name}`")));
             }
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             match call_tool(&st.service, name, &args).await {
                 Ok(v) => {
                     let mut s = serde_json::to_string_pretty(&v).unwrap_or_default();
                     if s.len() > MAX_TEXT * 8 {
-                        s.truncate(MAX_TEXT * 8);
+                        let mut cut = MAX_TEXT * 8;
+                        while !s.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        s.truncate(cut);
                         s.push_str("\n…[truncated]");
                     }
-                    rpc_ok(id, json!({ "content": [{ "type": "text", "text": s }], "structuredContent": v, "isError": false }))
+                    rpc_ok(
+                        id,
+                        json!({ "content": [{ "type": "text", "text": s }], "structuredContent": v, "isError": false }),
+                    )
                 }
-                Err(err) => rpc_ok(id, json!({ "content": [{ "type": "text", "text": err }], "isError": true })),
+                Err(err) => rpc_ok(
+                    id,
+                    json!({ "content": [{ "type": "text", "text": err }], "isError": true }),
+                ),
             }
         }
         "resources/list" => rpc_ok(id, json!({ "resources": [] })),
@@ -74,15 +94,39 @@ pub async fn handle(st: &ApiState, msg: &Value) -> Option<Value> {
     })
 }
 
-pub(crate) async fn http_post(st: Arc<ApiState>, authed: bool, headers: &HeaderMap, body: Bytes) -> Response {
+pub(crate) async fn http_post(
+    st: Arc<ApiState>,
+    authed: bool,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Response {
     if !authed {
-        let mut r = (StatusCode::UNAUTHORIZED, axum::Json(rpc_error(Value::Null, -32001, "missing or invalid bearer token"))).into_response();
-        r.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        let mut r = (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(rpc_error(
+                Value::Null,
+                -32001,
+                "missing or invalid bearer token",
+            )),
+        )
+            .into_response();
+        r.headers_mut()
+            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         return r;
     }
     let msg: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
-        Err(err) => return (StatusCode::BAD_REQUEST, axum::Json(rpc_error(Value::Null, -32700, &format!("parse error: {err}")))).into_response(),
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                axum::Json(rpc_error(
+                    Value::Null,
+                    -32700,
+                    &format!("parse error: {err}"),
+                )),
+            )
+                .into_response()
+        }
     };
     let is_init = msg.get("method").and_then(Value::as_str) == Some("initialize");
     let reply = match &msg {
@@ -93,7 +137,11 @@ pub(crate) async fn http_post(st: Arc<ApiState>, authed: bool, headers: &HeaderM
                     out.push(r);
                 }
             }
-            if out.is_empty() { None } else { Some(Value::Array(out)) }
+            if out.is_empty() {
+                None
+            } else {
+                Some(Value::Array(out))
+            }
         }
         m => handle(&st, m).await,
     };
@@ -101,7 +149,10 @@ pub(crate) async fn http_post(st: Arc<ApiState>, authed: bool, headers: &HeaderM
         Some(v) => axum::Json(v).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
     };
-    let session = headers.get("mcp-session-id").cloned().or_else(|| is_init.then(|| HeaderValue::from_str(&uuid_like()).expect("ascii")));
+    let session = headers
+        .get("mcp-session-id")
+        .cloned()
+        .or_else(|| is_init.then(|| HeaderValue::from_str(&uuid_like()).expect("ascii")));
     if let Some(s) = session {
         resp.headers_mut().insert("mcp-session-id", s);
     }
@@ -110,6 +161,9 @@ pub(crate) async fn http_post(st: Arc<ApiState>, authed: bool, headers: &HeaderM
 
 fn uuid_like() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let n = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let n = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     format!("corvid-{n:x}")
 }

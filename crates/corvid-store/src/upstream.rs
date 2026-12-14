@@ -57,18 +57,27 @@ fn row(r: &sqlx::sqlite::SqliteRow) -> UpstreamProxyRow {
 
 impl Workspace {
     pub async fn upstream_proxies(&self) -> Result<Vec<UpstreamProxyRow>> {
-        let rows = sqlx::query("SELECT * FROM upstream_proxies ORDER BY rank, id").fetch_all(&self.pool).await?;
+        let rows = sqlx::query("SELECT * FROM upstream_proxies ORDER BY rank, id")
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows.iter().map(row).collect())
     }
 
     pub async fn upstream_proxy(&self, id: i64) -> Result<Option<UpstreamProxyRow>> {
-        let r = sqlx::query("SELECT * FROM upstream_proxies WHERE id = ?").bind(id).fetch_optional(&self.pool).await?;
+        let r = sqlx::query("SELECT * FROM upstream_proxies WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
         Ok(r.as_ref().map(row))
     }
 
     pub async fn create_upstream_proxy(&self, p: &NewUpstreamProxy) -> Result<UpstreamProxyRow> {
         // New proxies get the next rank (applied last).
-        let next_rank: f64 = sqlx::query_scalar("SELECT CAST(COALESCE(MAX(rank), 0.0) + 1.0 AS REAL) FROM upstream_proxies").fetch_one(&self.pool).await?;
+        let next_rank: f64 = sqlx::query_scalar(
+            "SELECT CAST(COALESCE(MAX(rank), 0.0) + 1.0 AS REAL) FROM upstream_proxies",
+        )
+        .fetch_one(&self.pool)
+        .await?;
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO upstream_proxies (kind, enabled, host, port, is_tls, sni, include_dns, auth_user, auth_pass, allowlist, denylist, rank, created_at) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
@@ -91,7 +100,11 @@ impl Workspace {
         self.upstream_proxy(id).await?.ok_or(Error::NotFound)
     }
 
-    pub async fn set_upstream_proxy_enabled(&self, id: i64, enabled: bool) -> Result<Option<UpstreamProxyRow>> {
+    pub async fn set_upstream_proxy_enabled(
+        &self,
+        id: i64,
+        enabled: bool,
+    ) -> Result<Option<UpstreamProxyRow>> {
         let n = sqlx::query("UPDATE upstream_proxies SET enabled = ? WHERE id = ?")
             .bind(enabled as i64)
             .bind(id)
@@ -105,7 +118,11 @@ impl Workspace {
     }
 
     pub async fn delete_upstream_proxy(&self, id: i64) -> Result<bool> {
-        let n = sqlx::query("DELETE FROM upstream_proxies WHERE id = ?").bind(id).execute(&self.pool).await?.rows_affected();
+        let n = sqlx::query("DELETE FROM upstream_proxies WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
         Ok(n > 0)
     }
 }

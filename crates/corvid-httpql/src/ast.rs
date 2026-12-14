@@ -140,7 +140,9 @@ impl Op {
     pub fn allowed_for(self, kind: Kind) -> bool {
         use Op::*;
         match kind {
-            Kind::Str | Kind::Bytes => matches!(self, Eq | Ne | Cont | Ncont | Like | Nlike | Regex | Nregex),
+            Kind::Str | Kind::Bytes => {
+                matches!(self, Eq | Ne | Cont | Ncont | Like | Nlike | Regex | Nregex)
+            }
             Kind::Int | Kind::Date => matches!(self, Eq | Ne | Gt | Gte | Lt | Lte),
             Kind::Bool => matches!(self, Eq | Ne),
         }

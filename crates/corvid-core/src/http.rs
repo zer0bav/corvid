@@ -23,10 +23,16 @@ pub struct Head {
 
 impl Head {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|h| h.name.eq_ignore_ascii_case(name)).map(|h| h.value.as_str())
+        self.headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case(name))
+            .map(|h| h.value.as_str())
     }
     pub fn headers_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-        self.headers.iter().filter(move |h| h.name.eq_ignore_ascii_case(name)).map(|h| h.value.as_str())
+        self.headers
+            .iter()
+            .filter(move |h| h.name.eq_ignore_ascii_case(name))
+            .map(|h| h.value.as_str())
     }
     pub fn method(&self) -> &str {
         &self.start[0]
@@ -78,10 +84,17 @@ pub fn parse_head(raw: &[u8]) -> Option<Head> {
             break;
         }
         if let Some((n, v)) = l.split_once(':') {
-            headers.push(Header { name: n.trim().to_string(), value: v.trim().to_string() });
+            headers.push(Header {
+                name: n.trim().to_string(),
+                value: v.trim().to_string(),
+            });
         }
     }
-    Some(Head { start, headers, body: end })
+    Some(Head {
+        start,
+        headers,
+        body: end,
+    })
 }
 
 pub fn body(raw: &[u8]) -> &[u8] {
@@ -109,7 +122,9 @@ pub fn build(start: &str, headers: &[Header], body: &[u8]) -> Vec<u8> {
 
 /// Replace (or add) a header, keeping every other byte of the message.
 pub fn set_header(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
-    let Some(head) = parse_head(raw) else { return raw.to_vec() };
+    let Some(head) = parse_head(raw) else {
+        return raw.to_vec();
+    };
     let mut headers = head.headers.clone();
     let mut found = false;
     headers.retain_mut(|h| {
@@ -123,14 +138,23 @@ pub fn set_header(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
         true
     });
     if !found {
-        headers.push(Header { name: name.to_string(), value: value.to_string() });
+        headers.push(Header {
+            name: name.to_string(),
+            value: value.to_string(),
+        });
     }
     build(&head.start.join(" "), &headers, &raw[head.body..])
 }
 
 pub fn remove_header(raw: &[u8], name: &str) -> Vec<u8> {
-    let Some(head) = parse_head(raw) else { return raw.to_vec() };
-    let headers: Vec<Header> = head.headers.into_iter().filter(|h| !h.name.eq_ignore_ascii_case(name)).collect();
+    let Some(head) = parse_head(raw) else {
+        return raw.to_vec();
+    };
+    let headers: Vec<Header> = head
+        .headers
+        .into_iter()
+        .filter(|h| !h.name.eq_ignore_ascii_case(name))
+        .collect();
     build(&head.start.join(" "), &headers, &raw[head.body..])
 }
 
@@ -154,8 +178,13 @@ pub fn from_editor(text: &str) -> Vec<u8> {
 
 /// Make `Content-Length` match the body (unless the body is chunked).
 pub fn fix_content_length(raw: &[u8]) -> Vec<u8> {
-    let Some(head) = parse_head(raw) else { return raw.to_vec() };
-    if head.header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
+    let Some(head) = parse_head(raw) else {
+        return raw.to_vec();
+    };
+    if head
+        .header("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+    {
         return raw.to_vec();
     }
     let len = raw.len() - head.body;
@@ -174,20 +203,34 @@ pub fn dechunk(body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len());
     let mut i = 0;
     loop {
-        let Some(nl) = body[i..].iter().position(|&b| b == b'\n') else { return body.to_vec() };
+        let Some(nl) = body[i..].iter().position(|&b| b == b'\n') else {
+            return body.to_vec();
+        };
         let line = String::from_utf8_lossy(&body[i..i + nl]);
-        let size_str = line.trim().split(';').next().unwrap_or("").trim().to_string();
-        let Ok(size) = usize::from_str_radix(&size_str, 16) else { return body.to_vec() };
+        let size_str = line
+            .trim()
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let Ok(size) = usize::from_str_radix(&size_str, 16) else {
+            return body.to_vec();
+        };
         i += nl + 1;
         if size == 0 {
             return out;
         }
-        if i + size > body.len() {
-            out.extend_from_slice(&body[i..]);
-            return out;
-        }
-        out.extend_from_slice(&body[i..i + size]);
-        i += size;
+        // A hostile size (e.g. `ffffffffffffffff`) must not overflow the offset.
+        let end = match i.checked_add(size) {
+            Some(end) if end <= body.len() => end,
+            _ => {
+                out.extend_from_slice(&body[i..]);
+                return out;
+            }
+        };
+        out.extend_from_slice(&body[i..end]);
+        i = end;
         while i < body.len() && (body[i] == b'\r' || body[i] == b'\n') {
             i += 1;
             if body.get(i - 1) == Some(&b'\n') {
@@ -197,33 +240,57 @@ pub fn dechunk(body: &[u8]) -> Vec<u8> {
     }
 }
 
+/// Most bytes a compressed body may inflate to; the rest is cut (decompression bombs).
+pub const MAX_DECOMPRESSED: u64 = 64 * 1024 * 1024;
+
+/// Read at most [`MAX_DECOMPRESSED`] bytes from a decoder. Returns `None` on a decode
+/// error, otherwise the bytes and whether the output was cut at the limit.
+pub fn read_limited(r: impl Read) -> Option<(Vec<u8>, bool)> {
+    let mut out = Vec::new();
+    r.take(MAX_DECOMPRESSED + 1).read_to_end(&mut out).ok()?;
+    let truncated = out.len() as u64 > MAX_DECOMPRESSED;
+    out.truncate(MAX_DECOMPRESSED as usize);
+    Some((out, truncated))
+}
+
 /// The body with transfer- and content-encodings removed (chunked, gzip, deflate).
+/// Inflated output is capped at [`MAX_DECOMPRESSED`] bytes.
 pub fn decoded_body(raw: &[u8]) -> Vec<u8> {
-    let Some(head) = parse_head(raw) else { return Vec::new() };
+    decoded_body_limited(raw).0
+}
+
+/// Like [`decoded_body`], also telling whether decompression hit the size cap.
+pub fn decoded_body_limited(raw: &[u8]) -> (Vec<u8>, bool) {
+    let Some(head) = parse_head(raw) else {
+        return (Vec::new(), false);
+    };
     let mut b = raw[head.body..].to_vec();
-    if head.header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
+    if head
+        .header("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+    {
         b = dechunk(&b);
     }
-    match head.header("content-encoding").map(|v| v.trim().to_ascii_lowercase()) {
+    match head
+        .header("content-encoding")
+        .map(|v| v.trim().to_ascii_lowercase())
+    {
         Some(e) if e == "gzip" || e == "x-gzip" => {
-            let mut out = Vec::new();
-            if flate2::read::MultiGzDecoder::new(&b[..]).read_to_end(&mut out).is_ok() {
-                return out;
+            if let Some(r) = read_limited(flate2::read::MultiGzDecoder::new(&b[..])) {
+                return r;
             }
         }
         Some(e) if e == "deflate" => {
-            let mut out = Vec::new();
-            if flate2::read::ZlibDecoder::new(&b[..]).read_to_end(&mut out).is_ok() {
-                return out;
+            if let Some(r) = read_limited(flate2::read::ZlibDecoder::new(&b[..])) {
+                return r;
             }
-            out.clear();
-            if flate2::read::DeflateDecoder::new(&b[..]).read_to_end(&mut out).is_ok() {
-                return out;
+            if let Some(r) = read_limited(flate2::read::DeflateDecoder::new(&b[..])) {
+                return r;
             }
         }
         _ => {}
     }
-    b
+    (b, false)
 }
 
 /// Percent-decode (`+` as space when `form` is set).
@@ -233,16 +300,14 @@ pub fn url_decode(s: &str, form: bool) -> String {
     let mut i = 0;
     while i < b.len() {
         match b[i] {
-            b'%' if i + 2 < b.len() => {
-                match (hex(b[i + 1]), hex(b[i + 2])) {
-                    (Some(h), Some(l)) => {
-                        out.push(h << 4 | l);
-                        i += 3;
-                        continue;
-                    }
-                    _ => out.push(b'%'),
+            b'%' if i + 2 < b.len() => match (hex(b[i + 1]), hex(b[i + 2])) {
+                (Some(h), Some(l)) => {
+                    out.push(h << 4 | l);
+                    i += 3;
+                    continue;
                 }
-            }
+                _ => out.push(b'%'),
+            },
             b'+' if form => out.push(b' '),
             c => out.push(c),
         }
@@ -319,7 +384,11 @@ pub fn response_cookies(head: &Head) -> Vec<SetCookie> {
                 })
                 .filter(|(k, _)| !k.is_empty())
                 .collect();
-            Some(SetCookie { name: name.trim().to_string(), value: value.trim().to_string(), attributes })
+            Some(SetCookie {
+                name: name.trim().to_string(),
+                value: value.trim().to_string(),
+                attributes,
+            })
         })
         .collect()
 }
@@ -338,7 +407,10 @@ pub fn pretty_body(content_type: Option<&str>, body: &[u8]) -> (String, &'static
             }
         }
     }
-    if ct.contains("html") || trimmed.starts_with("<!") || trimmed.to_ascii_lowercase().starts_with("<html") {
+    if ct.contains("html")
+        || trimmed.starts_with("<!")
+        || trimmed.to_ascii_lowercase().starts_with("<html")
+    {
         return (indent_markup(&text), "html");
     }
     if ct.contains("xml") || trimmed.starts_with("<?xml") {
@@ -355,7 +427,10 @@ pub fn pretty_body(content_type: Option<&str>, body: &[u8]) -> (String, &'static
 
 /// A forgiving markup indenter: one tag per line, nested by depth.
 fn indent_markup(s: &str) -> String {
-    const VOID: &[&str] = &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
+    const VOID: &[&str] = &[
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source",
+        "track", "wbr",
+    ];
     let mut out = String::with_capacity(s.len() + s.len() / 4);
     let mut depth: usize = 0;
     let mut rest = s;
@@ -377,22 +452,42 @@ fn indent_markup(s: &str) -> String {
         push_line(&mut out, depth, &rest[..lt]);
         rest = &rest[lt..];
         // Keep script/style bodies verbatim.
-        let lower: String = rest.chars().take(8).collect::<String>().to_ascii_lowercase();
-        let raw_block = ["<script", "<style"].into_iter().find(|t| lower.starts_with(t));
+        let lower: String = rest
+            .chars()
+            .take(8)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let raw_block = ["<script", "<style"]
+            .into_iter()
+            .find(|t| lower.starts_with(t));
         let Some(gt) = rest.find('>') else {
             push_line(&mut out, depth, rest);
             break;
         };
         let tag = &rest[..=gt];
-        let name: String = tag.trim_start_matches(['<', '/']).chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>().to_ascii_lowercase();
+        let name: String = tag
+            .trim_start_matches(['<', '/'])
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect::<String>()
+            .to_ascii_lowercase();
         if tag.starts_with("</") {
             depth = depth.saturating_sub(1);
             push_line(&mut out, depth, tag);
-        } else if tag.starts_with("<!") || tag.starts_with("<?") || tag.ends_with("/>") || VOID.contains(&name.as_str()) {
+        } else if tag.starts_with("<!")
+            || tag.starts_with("<?")
+            || tag.ends_with("/>")
+            || VOID.contains(&name.as_str())
+        {
             push_line(&mut out, depth, tag);
         } else if let Some(t) = raw_block {
             let close = format!("</{}", &t[1..]);
-            let end = rest.to_ascii_lowercase().find(&close).unwrap_or(rest.len());
+            // Search after the opening tag: `<script </script>` has its only `>` inside
+            // the close tag, which would put `end` before `gt + 1`.
+            let end = rest[gt + 1..]
+                .to_ascii_lowercase()
+                .find(&close)
+                .map_or(rest.len(), |i| gt + 1 + i);
             push_line(&mut out, depth, tag);
             let inner = &rest[gt + 1..end];
             for l in inner.lines() {
@@ -418,15 +513,39 @@ pub const MAX_DISPLAY_BODY: usize = 256 * 1024;
 pub fn is_binary_body(content_type: Option<&str>, body: &[u8]) -> bool {
     let ct = content_type.unwrap_or("").to_ascii_lowercase();
     let textual = ct.starts_with("text/")
-        || ["json", "xml", "javascript", "ecmascript", "html", "css", "x-www-form-urlencoded", "graphql", "yaml", "csv", "x-component"]
-            .iter()
-            .any(|t| ct.contains(t));
+        || [
+            "json",
+            "xml",
+            "javascript",
+            "ecmascript",
+            "html",
+            "css",
+            "x-www-form-urlencoded",
+            "graphql",
+            "yaml",
+            "csv",
+            "x-component",
+        ]
+        .iter()
+        .any(|t| ct.contains(t));
     if textual {
         return false;
     }
-    if ["image/", "video/", "audio/", "font/", "application/octet-stream", "application/zip", "application/pdf", "application/wasm", "protobuf", "grpc", "msgpack"]
-        .iter()
-        .any(|t| ct.contains(t))
+    if [
+        "image/",
+        "video/",
+        "audio/",
+        "font/",
+        "application/octet-stream",
+        "application/zip",
+        "application/pdf",
+        "application/wasm",
+        "protobuf",
+        "grpc",
+        "msgpack",
+    ]
+    .iter()
+    .any(|t| ct.contains(t))
     {
         return true;
     }
@@ -437,8 +556,12 @@ pub fn is_binary_body(content_type: Option<&str>, body: &[u8]) -> bool {
     if sample.contains(&0) {
         return true;
     }
-    let odd = sample.iter().filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0c)).count();
-    odd * 20 > sample.len() || std::str::from_utf8(&sample[..sample.len().saturating_sub(3)]).is_err() && odd > 0
+    let odd = sample
+        .iter()
+        .filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0c))
+        .count();
+    odd * 20 > sample.len()
+        || std::str::from_utf8(&sample[..sample.len().saturating_sub(3)]).is_err() && odd > 0
 }
 
 /// A raw message as editor text: the head verbatim, and the body unless it is
@@ -453,12 +576,25 @@ pub fn display_text(raw: &[u8], max: usize) -> (String, bool) {
         return (head_text.into_owned(), false);
     }
     let head = if end > 0 { parse_head(raw) } else { None };
-    let ct = head.as_ref().and_then(|h| h.header("content-type").map(str::to_string));
-    let encoded = head.as_ref().is_some_and(|h| h.header("content-encoding").is_some_and(|e| !e.trim().eq_ignore_ascii_case("identity")));
+    let ct = head
+        .as_ref()
+        .and_then(|h| h.header("content-type").map(str::to_string));
+    let encoded = head.as_ref().is_some_and(|h| {
+        h.header("content-encoding")
+            .is_some_and(|e| !e.trim().eq_ignore_ascii_case("identity"))
+    });
     let mut out = head_text.into_owned();
     if encoded || is_binary_body(ct.as_deref(), body) {
-        let (what, tab) = if encoded { ("encoded", "the Pretty tab shows it decoded") } else { ("binary", "see the Hex tab") };
-        out.push_str(&format!("[{what} body, {} bytes{}: {tab}]", body.len(), ct.map(|c| format!(", {c}")).unwrap_or_default()));
+        let (what, tab) = if encoded {
+            ("encoded", "the Pretty tab shows it decoded")
+        } else {
+            ("binary", "see the Hex tab")
+        };
+        out.push_str(&format!(
+            "[{what} body, {} bytes{}: {tab}]",
+            body.len(),
+            ct.map(|c| format!(", {c}")).unwrap_or_default()
+        ));
         return (out, true);
     }
     if body.len() > max {
@@ -467,7 +603,10 @@ pub fn display_text(raw: &[u8], max: usize) -> (String, bool) {
             cut -= 1;
         }
         out.push_str(&String::from_utf8_lossy(&body[..cut]));
-        out.push_str(&format!("\n\n[… {} more bytes not shown]", body.len() - cut));
+        out.push_str(&format!(
+            "\n\n[… {} more bytes not shown]",
+            body.len() - cut
+        ));
         return (out, true);
     }
     out.push_str(&String::from_utf8_lossy(body));
@@ -517,7 +656,11 @@ pub fn hexdump(data: &[u8], limit: usize) -> String {
         }
         out.push_str(" |");
         for &b in chunk {
-            out.push(if (0x20..0x7f).contains(&b) { b as char } else { '.' });
+            out.push(if (0x20..0x7f).contains(&b) {
+                b as char
+            } else {
+                '.'
+            });
         }
         out.push_str("|\n");
     }
@@ -539,7 +682,11 @@ pub fn url_of(head: &Head, host: &str, port: u16, tls: bool) -> String {
     }
     let default = if tls { 443 } else { 80 };
     let scheme = if tls { "https" } else { "http" };
-    let host_part = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
+    let host_part = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
     if port == default {
         format!("{scheme}://{host_part}{target}")
     } else {
@@ -547,28 +694,48 @@ pub fn url_of(head: &Head, host: &str, port: u16, tls: bool) -> String {
     }
 }
 
-const HOP: &[&str] = &["host", "content-length", "connection", "proxy-connection", "transfer-encoding"];
+const HOP: &[&str] = &[
+    "host",
+    "content-length",
+    "connection",
+    "proxy-connection",
+    "transfer-encoding",
+];
 
 /// Render a request as a `curl` command.
 pub fn to_curl(raw: &[u8], host: &str, port: u16, tls: bool) -> String {
-    let Some(head) = parse_head(raw) else { return String::new() };
-    let mut s = format!("curl -i -s -k -X {} {}", shell_quote(head.method()), shell_quote(&url_of(&head, host, port, tls)));
+    let Some(head) = parse_head(raw) else {
+        return String::new();
+    };
+    let mut s = format!(
+        "curl -i -s -k -X {} {}",
+        shell_quote(head.method()),
+        shell_quote(&url_of(&head, host, port, tls))
+    );
     for h in &head.headers {
         if HOP.contains(&h.name.to_ascii_lowercase().as_str()) {
             continue;
         }
-        s.push_str(&format!(" \\\n  -H {}", shell_quote(&format!("{}: {}", h.name, h.value))));
+        s.push_str(&format!(
+            " \\\n  -H {}",
+            shell_quote(&format!("{}: {}", h.name, h.value))
+        ));
     }
     let body = &raw[head.body..];
     if !body.is_empty() {
-        s.push_str(&format!(" \\\n  --data-binary {}", shell_quote(&String::from_utf8_lossy(body))));
+        s.push_str(&format!(
+            " \\\n  --data-binary {}",
+            shell_quote(&String::from_utf8_lossy(body))
+        ));
     }
     s
 }
 
 /// Render a request as a Python `requests` snippet.
 pub fn to_python(raw: &[u8], host: &str, port: u16, tls: bool) -> String {
-    let Some(head) = parse_head(raw) else { return String::new() };
+    let Some(head) = parse_head(raw) else {
+        return String::new();
+    };
     let lit = |s: &str| serde_json::to_string(s).unwrap_or_default();
     let mut s = String::from("import requests\n\n");
     s.push_str(&format!("url = {}\n", lit(&url_of(&head, host, port, tls))));
@@ -582,10 +749,16 @@ pub fn to_python(raw: &[u8], host: &str, port: u16, tls: bool) -> String {
     s.push_str("}\n");
     let body = &raw[head.body..];
     if body.is_empty() {
-        s.push_str(&format!("r = requests.request({}, url, headers=headers, verify=False)\n", lit(head.method())));
+        s.push_str(&format!(
+            "r = requests.request({}, url, headers=headers, verify=False)\n",
+            lit(head.method())
+        ));
     } else {
         s.push_str(&format!("data = {}\n", lit(&String::from_utf8_lossy(body))));
-        s.push_str(&format!("r = requests.request({}, url, headers=headers, data=data, verify=False)\n", lit(head.method())));
+        s.push_str(&format!(
+            "r = requests.request({}, url, headers=headers, data=data, verify=False)\n",
+            lit(head.method())
+        ));
     }
     s.push_str("print(r.status_code, len(r.content))\n");
     s
@@ -609,7 +782,13 @@ pub fn request_for_url(url: &str) -> Option<(Vec<u8>, String, u16, bool)> {
         Some((h, p)) if !h.contains(':') => (h.to_string(), p.parse().ok()?),
         _ => (auth.to_string(), if tls { 443 } else { 80 }),
     };
-    let target = if path.is_empty() { "/".to_string() } else if path.starts_with('?') { format!("/{path}") } else { path.to_string() };
+    let target = if path.is_empty() {
+        "/".to_string()
+    } else if path.starts_with('?') {
+        format!("/{path}")
+    } else {
+        path.to_string()
+    };
     let raw = format!("GET {target} HTTP/1.1\r\nHost: {auth}\r\nUser-Agent: corvid\r\nAccept: */*\r\nConnection: close\r\n\r\n").into_bytes();
     Some((raw, host, port, tls))
 }
@@ -617,11 +796,55 @@ pub fn request_for_url(url: &str) -> Option<(Vec<u8>, String, u16, bool)> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn dechunk_hostile_size_does_not_panic() {
+        assert_eq!(
+            super::dechunk(b"ffffffffffffffff\r\nabc\r\n0\r\n\r\n"),
+            b"abc\r\n0\r\n\r\n"
+        );
+        assert_eq!(super::dechunk(b"3\r\nabc\r\n0\r\n\r\n"), b"abc");
+    }
+
+    #[test]
+    fn indent_markup_unclosed_script_tag() {
+        for html in [
+            "<script </script>",
+            "<style </style>",
+            "<script <x></script>",
+            "<script",
+        ] {
+            let _ = super::indent_markup(html);
+        }
+    }
+
+    #[test]
+    fn decompression_is_capped() {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        let zeros = vec![0u8; 1024 * 1024];
+        for _ in 0..(super::MAX_DECOMPRESSED / zeros.len() as u64 + 2) {
+            enc.write_all(&zeros).unwrap();
+        }
+        let gz = enc.finish().unwrap();
+        let mut raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+            gz.len()
+        )
+        .into_bytes();
+        raw.extend_from_slice(&gz);
+        let (body, truncated) = super::decoded_body_limited(&raw);
+        assert!(truncated);
+        assert_eq!(body.len() as u64, super::MAX_DECOMPRESSED);
+    }
+
+    #[test]
     fn display_text_hides_binary_and_cuts_long_bodies() {
         let mut img = b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n".to_vec();
         img.extend(std::iter::repeat_n(0u8, 5000));
         let (t, abbr) = super::display_text(&img, 1024);
-        assert!(abbr && t.starts_with("HTTP/1.1 200 OK") && t.contains("[binary body, 5000 bytes, image/png"));
+        assert!(
+            abbr && t.starts_with("HTTP/1.1 200 OK")
+                && t.contains("[binary body, 5000 bytes, image/png")
+        );
 
         let mut big = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n".to_vec();
         big.extend(std::iter::repeat_n(b'a', 5000));
@@ -629,7 +852,10 @@ mod tests {
         assert!(abbr && t.contains("[… 3976 more bytes not shown]"));
 
         let small = b"GET / HTTP/1.1\r\nHost: x\r\n\r\nhello";
-        assert_eq!(super::display_text(small, 1024), (String::from_utf8_lossy(small).into_owned(), false));
+        assert_eq!(
+            super::display_text(small, 1024),
+            (String::from_utf8_lossy(small).into_owned(), false)
+        );
         // Bare binary payload without a head (WebSocket frame).
         assert!(super::display_text(&[0, 1, 2, 3, 0xff], 1024).1);
     }
@@ -639,7 +865,10 @@ mod tests {
         let raw = b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n\x00\x01\x02";
         let (shown, _) = super::display_text(raw, 1024);
         let edited = shown.replace("200 OK", "403 Forbidden");
-        assert_eq!(super::splice_edited_head(&edited, raw), b"HTTP/1.1 403 Forbidden\r\nContent-Type: image/png\r\n\r\n\x00\x01\x02".to_vec());
+        assert_eq!(
+            super::splice_edited_head(&edited, raw),
+            b"HTTP/1.1 403 Forbidden\r\nContent-Type: image/png\r\n\r\n\x00\x01\x02".to_vec()
+        );
     }
 
     use super::*;
@@ -653,22 +882,38 @@ mod tests {
         assert_eq!(h.target(), "/a?x=1&y=%20z");
         assert_eq!(h.header("HOST"), Some("h.com"));
         assert_eq!(body(REQ), b"abc");
-        assert_eq!(request_cookies(&h), vec![("a".into(), "1".into()), ("b".into(), "2".into())]);
+        assert_eq!(
+            request_cookies(&h),
+            vec![("a".into(), "1".into()), ("b".into(), "2".into())]
+        );
     }
 
     #[test]
     fn editor_roundtrip_and_length() {
         let edited = from_editor("POST / HTTP/1.1\nHost: h\nContent-Length: 1\n\nhello");
-        assert_eq!(edited, b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\n\r\nhello");
+        assert_eq!(
+            edited,
+            b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\n\r\nhello"
+        );
         let fixed = fix_content_length(&edited);
-        assert_eq!(parse_head(&fixed).unwrap().header("content-length"), Some("5"));
+        assert_eq!(
+            parse_head(&fixed).unwrap().header("content-length"),
+            Some("5")
+        );
         let nobody = from_editor("GET / HTTP/1.1\nHost: h\n");
         assert_eq!(fix_content_length(&nobody), nobody);
     }
 
     #[test]
     fn query_and_decode() {
-        assert_eq!(parse_query("x=1&y=%20z&f"), vec![("x".into(), "1".into()), ("y".into(), " z".into()), ("f".into(), "".into())]);
+        assert_eq!(
+            parse_query("x=1&y=%20z&f"),
+            vec![
+                ("x".into(), "1".into()),
+                ("y".into(), " z".into()),
+                ("f".into(), "".into())
+            ]
+        );
         assert_eq!(url_decode("a%2", false), "a%2");
         assert_eq!(url_decode("%41+", true), "A ");
         assert_eq!(dechunk(b"3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"), b"abcde");
@@ -691,6 +936,9 @@ mod tests {
         assert_eq!(lang, "json");
         assert!(s.contains("\n"));
         let (h, _) = pretty_body(Some("text/html"), b"<html><body><p>x</p><br></body></html>");
-        assert_eq!(h, "<html>\n  <body>\n    <p>\n      x\n    </p>\n    <br>\n  </body>\n</html>\n");
+        assert_eq!(
+            h,
+            "<html>\n  <body>\n    <p>\n      x\n    </p>\n    <br>\n  </body>\n</html>\n"
+        );
     }
 }

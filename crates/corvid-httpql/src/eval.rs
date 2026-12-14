@@ -37,24 +37,40 @@ enum V<'a> {
     D(String),
 }
 
-pub fn eval(expr: &Expr, m: &MessageView<'_>, presets: &(dyn Fn(&str) -> Option<String> + Sync)) -> Result<bool, Error> {
+pub fn eval(
+    expr: &Expr,
+    m: &MessageView<'_>,
+    presets: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<bool, Error> {
     eval_depth(expr, m, presets, 0)
 }
 
 /// Parse and evaluate in one go; an empty query matches everything.
-pub fn matches(query: &str, m: &MessageView<'_>, presets: &(dyn Fn(&str) -> Option<String> + Sync)) -> Result<bool, Error> {
+pub fn matches(
+    query: &str,
+    m: &MessageView<'_>,
+    presets: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<bool, Error> {
     match crate::parse(query)? {
         Some(e) => eval(&e, m, presets),
         None => Ok(true),
     }
 }
 
-fn eval_depth(expr: &Expr, m: &MessageView<'_>, presets: &(dyn Fn(&str) -> Option<String> + Sync), depth: u8) -> Result<bool, Error> {
+fn eval_depth(
+    expr: &Expr,
+    m: &MessageView<'_>,
+    presets: &(dyn Fn(&str) -> Option<String> + Sync),
+    depth: u8,
+) -> Result<bool, Error> {
     Ok(match expr {
         Expr::And(a, b) => eval_depth(a, m, presets, depth)? && eval_depth(b, m, presets, depth)?,
         Expr::Or(a, b) => eval_depth(a, m, presets, depth)? || eval_depth(b, m, presets, depth)?,
         Expr::Text(t) => {
-            contains_ci(m.raw, t.as_bytes()) || m.response.as_ref().is_some_and(|r| contains_ci(r.raw, t.as_bytes()))
+            contains_ci(m.raw, t.as_bytes())
+                || m.response
+                    .as_ref()
+                    .is_some_and(|r| contains_ci(r.raw, t.as_bytes()))
         }
         Expr::Preset(name) => {
             if depth >= 8 {
@@ -108,7 +124,12 @@ fn clause(c: &Clause, m: &MessageView<'_>) -> Result<bool, Error> {
             Op::Eq => s == want.as_bytes(),
             Op::Cont => contains_ci(s, want.as_bytes()),
             Op::Like => like(s, want.as_bytes()),
-            Op::Regex => regex::bytes::Regex::new(want).map_err(|e| Error::InvalidValue { field: "regex".into(), reason: e.to_string() })?.is_match(s),
+            Op::Regex => regex::bytes::Regex::new(want)
+                .map_err(|e| Error::InvalidValue {
+                    field: "regex".into(),
+                    reason: e.to_string(),
+                })?
+                .is_match(s),
             _ => false,
         },
         (V::S(s), Value::Int(i)) => cmp_eq(op, s == i.to_string().as_bytes()),
@@ -122,7 +143,10 @@ fn clause(c: &Clause, m: &MessageView<'_>) -> Result<bool, Error> {
         },
         (V::B(b), Value::Bool(want)) => b == *want,
         (V::D(d), Value::Str(s)) => {
-            let want = normalize_date(s).ok_or_else(|| Error::InvalidValue { field: "req.created_at".into(), reason: "bad date".into() })?;
+            let want = normalize_date(s).ok_or_else(|| Error::InvalidValue {
+                field: "req.created_at".into(),
+                reason: "bad date".into(),
+            })?;
             let d = normalize_date(&d).unwrap_or(d);
             match op {
                 Op::Eq => d == want,
@@ -146,7 +170,8 @@ fn contains_ci(hay: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() {
         return true;
     }
-    hay.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+    hay.windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
 /// SQL LIKE: `%` any run, `_` one byte, ASCII case-insensitive.
@@ -201,7 +226,11 @@ mod tests {
 
     #[test]
     fn semantics() {
-        let r = ResponseView { code: 403, raw: b"HTTP/1.1 403 Forbidden\r\n\r\ndenied", roundtrip: 30 };
+        let r = ResponseView {
+            code: 403,
+            raw: b"HTTP/1.1 403 Forbidden\r\n\r\ndenied",
+            roundtrip: 30,
+        };
         let with = msg(Some(r));
         let without = msg(None);
         assert!(t(r#"req.method.eq:"POST""#, &with));
@@ -214,9 +243,15 @@ mod tests {
         assert!(t(r#"resp.raw.ncont:"x""#, &without));
         assert!(t(r#""secret""#, &with));
         assert!(t(r#"req.created_at.gt:"2026-01-01T00:00:00Z""#, &with));
-        assert!(t(r#"req.port.eq:80 OR req.port.eq:443 AND row.id.eq:7"#, &with));
+        assert!(t(
+            r#"req.port.eq:80 OR req.port.eq:443 AND row.id.eq:7"#,
+            &with
+        ));
         assert!(t(r#"preset:"nope""#, &with));
-        assert!(matches(r#"preset:"a""#, &with, &|n| (n == "a").then(|| r#"req.method.eq:"GET""#.into())).map(|b| !b).unwrap());
+        assert!(matches(r#"preset:"a""#, &with, &|n| (n == "a")
+            .then(|| r#"req.method.eq:"GET""#.into()))
+        .map(|b| !b)
+        .unwrap());
     }
 
     #[test]

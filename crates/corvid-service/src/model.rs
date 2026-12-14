@@ -95,7 +95,11 @@ pub struct ReplaySettings {
 
 impl Default for ReplaySettings {
     fn default() -> Self {
-        ReplaySettings { update_content_length: true, connection_close: false, follow_redirects: false }
+        ReplaySettings {
+            update_content_length: true,
+            connection_close: false,
+            follow_redirects: false,
+        }
     }
 }
 
@@ -192,7 +196,11 @@ impl Section {
     pub fn is_response(self) -> bool {
         matches!(
             self,
-            Section::ResponseBody | Section::ResponseStatusCode | Section::ResponseFirstLine | Section::ResponseHeader | Section::ResponseAll
+            Section::ResponseBody
+                | Section::ResponseStatusCode
+                | Section::ResponseFirstLine
+                | Section::ResponseHeader
+                | Section::ResponseAll
         )
     }
     pub const ALL: [Section; 15] = [
@@ -259,11 +267,22 @@ impl Replacer {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Operation {
-    Raw { matcher: Matcher, replacer: Replacer },
+    Raw {
+        matcher: Matcher,
+        replacer: Replacer,
+    },
     /// Set a named header / query parameter, or the method / status code (name unused).
-    Update { name: String, replacer: Replacer },
-    Add { name: String, replacer: Replacer },
-    Remove { name: String },
+    Update {
+        name: String,
+        replacer: Replacer,
+    },
+    Add {
+        name: String,
+        replacer: Replacer,
+    },
+    Remove {
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -296,25 +315,43 @@ pub enum WorkflowKind {
 pub enum WorkflowOp {
     Decode(crate::decoder::Codec),
     Encode(crate::decoder::Codec),
-    Replace { find: String, replace: String, regex: bool },
+    Replace {
+        find: String,
+        replace: String,
+        regex: bool,
+    },
     Prefix(String),
     Suffix(String),
     // ---- active-only nodes (run against a request) ----
     /// Set (or add) a request header.
-    SetHeader { name: String, value: String },
+    SetHeader {
+        name: String,
+        value: String,
+    },
     /// Send the current request to the original target; the response becomes the subject of `expect`.
     Send,
     /// Continue only if `pattern` (regex) matches the latest response (or the request, before any
     /// `send`). With `negate`, continue only if it does not match.
-    Expect { pattern: String, negate: bool },
+    Expect {
+        pattern: String,
+        negate: bool,
+    },
     /// Report a finding on the latest sent request (or the source request).
-    Finding { title: String },
+    Finding {
+        title: String,
+    },
 }
 
 impl WorkflowOp {
     /// True for nodes that only make sense against a request (active workflows).
     pub fn is_active_only(&self) -> bool {
-        matches!(self, WorkflowOp::SetHeader { .. } | WorkflowOp::Send | WorkflowOp::Expect { .. } | WorkflowOp::Finding { .. })
+        matches!(
+            self,
+            WorkflowOp::SetHeader { .. }
+                | WorkflowOp::Send
+                | WorkflowOp::Expect { .. }
+                | WorkflowOp::Finding { .. }
+        )
     }
 }
 
