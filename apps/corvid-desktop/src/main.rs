@@ -1,3 +1,5 @@
+mod ai_chat;
+mod ai_ui;
 mod app;
 mod backend;
 mod nav;
@@ -56,6 +58,7 @@ fn main() {
             KeyBinding::new("cmd-k", app::TogglePalette, None),
             KeyBinding::new("ctrl-b", app::ToggleSidebar, Some("corvid")),
             KeyBinding::new("ctrl-i", app::ToggleIntercept, Some("corvid")),
+            KeyBinding::new("ctrl-j", ai_ui::ToggleAiDrawer, Some("corvid")),
             KeyBinding::new("ctrl-/", app::ShowShortcuts, Some("corvid")),
             KeyBinding::new("alt-1", app::GoFav1, Some("corvid")),
             KeyBinding::new("alt-2", app::GoFav2, Some("corvid")),
