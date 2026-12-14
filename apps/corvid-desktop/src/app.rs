@@ -11,6 +11,8 @@ use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::ai_chat::{AiChat, Attachment};
+use crate::ai_ui::{self, AiNotify, AskAi, ToggleAiDrawer};
 use crate::backend::BackendHandle;
 use crate::nav::{Page, NAV};
 
@@ -64,6 +66,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl K", "Command palette: jump to a page or run an action"),
     ("Ctrl B", "Collapse or expand the sidebar"),
     ("Ctrl I", "Turn intercept on or off"),
+    ("Ctrl J", "Open or close the AI panel (the selected request is attached)"),
     ("Alt 1…9", "History, Intercept, Replay, Automate, Findings, Dashboard, Decoder, Workflows, AI"),
     ("Ctrl Tab", "Next page (Ctrl Shift Tab: previous)"),
     ("Ctrl R", "Send the selected request to Replay (History, Search, Intercept)"),
@@ -151,6 +154,9 @@ pub struct CorvidApp {
     project_name: SharedString,
     proxied: u64,
     focus_handle: FocusHandle,
+    /// The global AI panel on the right.
+    ai_drawer: Entity<AiChat>,
+    ai_open: bool,
     palette: Entity<CommandState>,
     palette_open: bool,
     shortcuts_open: bool,
@@ -204,6 +210,7 @@ impl CorvidApp {
         let search = cx.new(|cx| SearchPage::new(backend.clone(), window, cx));
         let exports = cx.new(|cx| ExportsPage::new(backend.clone(), window, cx));
         let palette = cx.new(|cx| CommandState::new(window, cx));
+        let ai_drawer = cx.new(|cx| AiChat::new(backend.clone(), true, window, cx));
         let focus_handle = cx.focus_handle();
 
         cx.subscribe(&dashboard, |this, _, ev: &crate::pages::dashboard::DashboardEvent, cx| {
@@ -292,6 +299,8 @@ impl CorvidApp {
             project_name: "".into(),
             proxied: 0,
             focus_handle,
+            ai_drawer,
+            ai_open: false,
             palette,
             palette_open: false,
             shortcuts_open: false,
@@ -547,6 +556,44 @@ impl CorvidApp {
         }
     }
 
+    /// The request the active page has selected, offered to the AI panel as context.
+    pub fn current_context(&self, cx: &App) -> Option<i64> {
+        self.selected_request(cx)
+    }
+
+    fn toggle_ai_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai_open = !self.ai_open;
+        if self.ai_open {
+            let ctx = self.current_context(cx);
+            self.ai_drawer.update(cx, |d, cx| {
+                d.offer_context(ctx, cx);
+                d.focus(window, cx);
+            });
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
+        cx.notify();
+    }
+
+    /// Open the AI panel with a request attached and a prompt for `a.kind`.
+    fn ask_ai(&mut self, a: &AskAi, window: &mut Window, cx: &mut Context<Self>) {
+        let attach = match (a.request_id, a.raw.clone()) {
+            (Some(id), _) => Attachment::request(id, if a.label.is_empty() { String::new() } else { format!("#{id} {}", a.label) }),
+            (None, Some(raw)) => Attachment::raw(a.label.clone(), raw),
+            (None, None) => {
+                self.toast("Nothing to send to the AI", IconName::Info, theme::WARN, cx);
+                return;
+            }
+        };
+        self.ai_open = true;
+        let prompt = a.kind.prompt().to_string();
+        self.ai_drawer.update(cx, |d, cx| {
+            d.ask(attach, prompt, window, cx);
+            d.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     /// Keyboard "send to": route the selected request instead of the right-clicked one.
     fn send_selected(&mut self, dest: SendDest, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(dest, SendDest::Replay) && self.page == Page::Intercept {
@@ -786,6 +833,22 @@ impl CorvidApp {
                     .child(ui::icon(IconName::Search, 13., theme::FG_FAINT))
                     .child(div().flex_1().text_xs().text_color(c(theme::FG_FAINT)).child("Jump to or run…"))
                     .child(ui::kbd("Ctrl K")),
+            )
+            .child(
+                div()
+                    .id("ai-drawer-btn")
+                    .size(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .border_1()
+                    .border_color(if self.ai_open { ca(theme::VIOLET, 0.7) } else { c(theme::LINE) })
+                    .when(self.ai_open, |el| el.bg(ca(theme::VIOLET, 0.14)))
+                    .hover(|s| s.bg(ca(theme::VIOLET, 0.2)))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_ai_drawer(window, cx)))
+                    .tooltip(ui::tip(if self.ai_open { "Close the AI panel  (Ctrl J)" } else { "Ask AI about the selected request  (Ctrl J)" }))
+                    .child(ui::icon(IconName::Sparkles, 14., theme::VIOLET)),
             )
             .child(
                 div()
@@ -1085,6 +1148,7 @@ impl CorvidApp {
                 .icon(ui::icon(if theme::mode() == theme::Mode::Dark { IconName::Sun } else { IconName::Moon }, 14., theme::FG_DIM))
                 .action(Box::new(ToggleTheme)),
             CommandItem::new().label("Show notifications").icon(ui::icon(IconName::Bell, 14., theme::FG_DIM)).action(Box::new(ToggleNotifications)),
+            CommandItem::new().label(if self.ai_open { "Close the AI panel" } else { "Open the AI panel" }).icon(ui::icon(IconName::Sparkles, 14., theme::VIOLET)).action(Box::new(ToggleAiDrawer)),
             CommandItem::new().label("Keyboard shortcuts").icon(ui::icon(IconName::Keyboard, 14., theme::FG_DIM)).action(Box::new(ShowShortcuts)),
         ];
         let view = cx.entity();
@@ -1238,6 +1302,11 @@ impl Render for CorvidApp {
             let key = format!("{:?}", self.page);
             ui_state::update(cx, |s| s.last_page = Some(key));
         }
+        if self.ai_open {
+            let ctx = self.current_context(cx);
+            self.ai_drawer.update(cx, |d, cx| d.offer_context(ctx, cx));
+        }
+        let drawer = self.ai_open.then(|| self.ai_drawer.clone().into_any_element());
         div()
             .track_focus(&self.focus_handle)
             .key_context("corvid")
@@ -1251,6 +1320,12 @@ impl Render for CorvidApp {
             .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| this.toggle_theme(cx)))
             .on_action(cx.listener(|this, a: &SendRequest, window, cx| this.send_request(a.id, a.dest, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleIntercept, _, cx| this.toggle_intercept(cx)))
+            .on_action(cx.listener(|this, _: &ToggleAiDrawer, window, cx| this.toggle_ai_drawer(window, cx)))
+            .on_action(cx.listener(|this, a: &AskAi, window, cx| this.ask_ai(a, window, cx)))
+            .on_action(cx.listener(|this, a: &AiNotify, _, cx| {
+                let (icon, color) = if a.error { (IconName::TriangleAlert, theme::ERR) } else { (IconName::Sparkles, theme::VIOLET) };
+                this.toast(a.text.clone(), icon, color, cx);
+            }))
             .on_action(cx.listener(|this, _: &ShowShortcuts, _, cx| {
                 this.shortcuts_open = !this.shortcuts_open;
                 cx.notify();
@@ -1285,7 +1360,7 @@ impl Render for CorvidApp {
                             .h_full()
                             .min_w_0()
                             .child(self.top_bar(cx))
-                            .child(div().flex_1().min_h_0().child(self.content()))
+                            .child(div().flex_1().min_h_0().child(ai_ui::drawer_split(self.content(), drawer, cx)))
                             .child(self.status_bar(cx)),
                     ),
             )
