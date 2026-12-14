@@ -141,11 +141,6 @@ impl AssistantPage {
         this
     }
 
-    /// The chat on this page (the drawer has its own).
-    pub fn chat(&self) -> &Entity<AiChat> {
-        &self.chat
-    }
-
     fn reload_config(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
         let fut = self.backend.call(async move { svc.ai_config().await.map_err(|e| e.to_string()) });

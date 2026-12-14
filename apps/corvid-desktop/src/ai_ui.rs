@@ -83,24 +83,18 @@ pub fn is_ready(cfg: &AiConfig) -> bool {
 #[derive(Default)]
 struct AiStatus {
     ready: bool,
-    model: String,
 }
 
 impl Global for AiStatus {}
 
 /// Record the endpoint state (called whenever a config is loaded or saved).
 pub fn set_status(cfg: &AiConfig, cx: &mut App) {
-    cx.set_global(AiStatus { ready: is_ready(cfg), model: cfg.model.clone() });
+    cx.set_global(AiStatus { ready: is_ready(cfg) });
 }
 
 /// Whether AI buttons should be enabled.
 pub fn ready(cx: &App) -> bool {
     cx.try_global::<AiStatus>().is_some_and(|s| s.ready)
-}
-
-/// The configured model name, if known.
-pub fn model(cx: &App) -> String {
-    cx.try_global::<AiStatus>().map(|s| s.model.clone()).unwrap_or_default()
 }
 
 /// The tooltip for an AI button that is disabled because no model is set up.
