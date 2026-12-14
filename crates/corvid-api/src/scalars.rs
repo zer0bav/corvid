@@ -95,7 +95,25 @@ macro_rules! int_scalar {
     };
 }
 
-int_scalar!(Port);
+/// A TCP port. Inputs outside `0..=65535` are rejected instead of being truncated.
+pub struct Port(pub i64);
+
+#[Scalar]
+impl ScalarType for Port {
+    fn parse(value: Value) -> InputValueResult<Self> {
+        match value {
+            Value::Number(n) => {
+                let n = n.as_i64().ok_or_else(|| InputValueError::custom("expected an integer"))?;
+                u16::try_from(n).map(|_| Port(n)).map_err(|_| InputValueError::custom(format!("port {n} is out of range (0-65535)")))
+            }
+            other => Err(InputValueError::expected_type(other)),
+        }
+    }
+    fn to_value(&self) -> Value {
+        Value::Number(self.0.into())
+    }
+}
+
 int_scalar!(Snapshot);
 
 macro_rules! string_scalar {
@@ -122,3 +140,16 @@ string_scalar!(Url);
 string_scalar!(Token);
 string_scalar!(Rank);
 string_scalar!(Sensitive);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn port_range_is_checked() {
+        assert_eq!(<Port as ScalarType>::parse(Value::from(443)).ok().map(|p| p.0), Some(443));
+        assert!(<Port as ScalarType>::parse(Value::from(65536)).is_err());
+        assert!(<Port as ScalarType>::parse(Value::from(-1)).is_err());
+        assert!(<Port as ScalarType>::parse(Value::from(66_000)).is_err());
+    }
+}

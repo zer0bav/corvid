@@ -8,7 +8,10 @@ use corvid_store::{NewUpstreamProxy, UpstreamProxyRow};
 #[derive(SimpleObject)]
 pub struct UpstreamProxyAuthBasic {
     pub username: String,
+    /// Always empty: the stored password is never sent back to clients.
     pub password: Sensitive,
+    /// Whether a password is stored.
+    pub has_password: bool,
 }
 
 #[derive(Union)]
@@ -20,7 +23,8 @@ fn auth_of(row: &UpstreamProxyRow) -> Option<UpstreamProxyAuth> {
     row.auth_user.as_ref().map(|u| {
         UpstreamProxyAuth::Basic(UpstreamProxyAuthBasic {
             username: u.clone(),
-            password: Sensitive(row.auth_pass.clone().unwrap_or_default()),
+            password: Sensitive(String::new()),
+            has_password: row.auth_pass.as_deref().is_some_and(|p| !p.is_empty()),
         })
     })
 }
