@@ -3,7 +3,7 @@
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Write};
+use std::io::Write;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Codec {
@@ -154,13 +154,20 @@ pub fn decode(c: Codec, input: &[u8]) -> Result<Vec<u8>, String> {
         Codec::Unicode => unicode_decode(&text).into_bytes(),
         Codec::Gzip => {
             let raw = STANDARD.decode(pad(t)).unwrap_or_else(|_| input.to_vec());
-            let mut out = Vec::new();
-            flate2::read::MultiGzDecoder::new(&raw[..]).read_to_end(&mut out).map_err(|e| e.to_string())?;
-            out
+            gunzip_limited(&raw).ok_or("invalid gzip data")?
         }
         Codec::Jwt => jwt_decode(t)?.into_bytes(),
         Codec::Md5 | Codec::Sha1 | Codec::Sha256 | Codec::Sha512 => return Err("hashes cannot be decoded".into()),
     })
+}
+
+/// Gunzip with the output capped (decompression bombs); a cut output ends with a note.
+fn gunzip_limited(data: &[u8]) -> Option<Vec<u8>> {
+    let (mut out, truncated) = corvid_core::http::read_limited(flate2::read::MultiGzDecoder::new(data))?;
+    if truncated {
+        out.extend_from_slice(format!("\n[output truncated at {} bytes]", corvid_core::http::MAX_DECOMPRESSED).as_bytes());
+    }
+    Some(out)
 }
 
 fn pad(s: &str) -> String {
@@ -177,7 +184,8 @@ fn html_decode(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let Some(end) = rest[..rest.len().min(12)].find(';') else {
+        // Byte search: slicing at a fixed byte offset could split a multibyte char.
+        let Some(end) = rest.bytes().take(12).position(|b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -222,7 +230,8 @@ fn unicode_decode(s: &str) -> String {
     };
     while i < b.len() {
         if b[i] == b'\\' && i + 6 <= b.len() && (b[i + 1] == b'u' || b[i + 1] == b'U') {
-            if let Ok(u) = u16::from_str_radix(&s[i + 2..i + 6], 16) {
+            let digits = &b[i + 2..i + 6];
+            if let Some(u) = digits.iter().all(u8::is_ascii_hexdigit).then(|| std::str::from_utf8(digits).ok()).flatten().and_then(|d| u16::from_str_radix(d, 16).ok()) {
                 units.push(u);
                 i += 6;
                 continue;
@@ -320,8 +329,7 @@ pub fn smart_decode(input: &[u8]) -> Vec<(Codec, Vec<u8>)> {
         } else if text.len() >= 4 && text.bytes().all(|c| c.is_ascii_alphanumeric() || b"+/=-_".contains(&c)) {
             decode(Codec::Base64, text.as_bytes()).ok().filter(|o| printable(o) || o.starts_with(&[0x1f, 0x8b])).map(|o| {
                 if o.starts_with(&[0x1f, 0x8b]) {
-                    let mut out = Vec::new();
-                    if flate2::read::MultiGzDecoder::new(&o[..]).read_to_end(&mut out).is_ok() {
+                    if let Some(out) = gunzip_limited(&o) {
                         return (Codec::Gzip, out);
                     }
                 }
@@ -349,6 +357,19 @@ fn printable(b: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multibyte_input_does_not_panic() {
+        let ent = "&\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9};";
+        assert_eq!(decode(Codec::Html, ent.as_bytes()).unwrap(), ent.as_bytes());
+        assert_eq!(decode(Codec::Html, b"&#233;&lt;").unwrap(), "\u{e9}<".as_bytes());
+        let esc = "\\u000\u{e9}x";
+        assert_eq!(decode(Codec::Unicode, esc.as_bytes()).unwrap(), esc.as_bytes());
+        assert_eq!(decode(Codec::Unicode, b"\\u+041").unwrap(), b"\\u+041");
+        assert_eq!(decode(Codec::Unicode, b"\\u0041").unwrap(), b"A");
+        let _ = smart_decode(ent.as_bytes());
+        let _ = smart_decode(esc.as_bytes());
+    }
 
     #[test]
     fn roundtrips() {
