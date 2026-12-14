@@ -222,6 +222,7 @@ impl CorvidApp {
                     this.assistant.update(cx, |a, cx| a.analyze_request_id(*id, window, cx));
                     cx.notify();
                 }
+                F::Toast(msg) => this.toast(msg.clone(), IconName::FileDown, theme::OK, cx),
             }
         })
         .detach();
