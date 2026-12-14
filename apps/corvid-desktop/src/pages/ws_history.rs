@@ -2,6 +2,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -172,10 +173,16 @@ impl WsHistoryPage {
             let scheme = if s.is_tls { "wss" } else { "ws" };
             let label = format!("{scheme}://{}:{}{}", s.host, s.port, s.path);
             let open = self.live.contains(&id);
+            // The upgrade request, when recorded: right-click sends it anywhere.
+            let request_id = s.request_id;
             ui::list_row(("stream", id as usize), IconName::Cable, label, None, selected)
                 .on_click(cx.listener(move |this, _, _, cx| this.select_stream(id, cx)))
                 .child(ui::tag(s.protocol.clone(), c(theme::ACCENT)))
                 .child(ui::tag(if open { "live" } else { "closed" }, c(if open { theme::OK } else { theme::FG_FAINT })))
+                .context_menu(move |menu, _, _| match request_id {
+                    Some(rid) => ui::request_menu(menu.label("Upgrade request"), rid),
+                    None => menu.label("No upgrade request recorded"),
+                })
         });
         v_flex().size_full().children(rows)
     }
