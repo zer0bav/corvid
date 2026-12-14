@@ -44,7 +44,10 @@ pub fn code_block(lang: &str, s: &str) -> String {
 
 /// One line of plain text, safe in a Markdown heading or table cell.
 fn inline(s: &str) -> String {
-    s.replace(['\r', '\n'], " ").replace('|', "\\|").trim().to_string()
+    s.replace(['\r', '\n'], " ")
+        .replace('|', "\\|")
+        .trim()
+        .to_string()
 }
 
 /// A Markdown report: summary table, then one section per finding with its evidence.
@@ -57,23 +60,55 @@ pub fn markdown(findings: &[ReportFinding]) -> String {
     let mut hosts: Vec<&str> = findings.iter().map(|f| f.host.as_str()).collect();
     hosts.sort();
     hosts.dedup();
-    out.push_str(&format!("## Summary\n\n{} finding(s) across {} host(s): {}.\n\n", findings.len(), hosts.len(), hosts.iter().map(|h| format!("`{}`", inline(h))).collect::<Vec<_>>().join(", ")));
-    out.push_str("| # | Title | Host | Path | Reporter |\n|---|-------|------|------|----------|\n");
+    out.push_str(&format!(
+        "## Summary\n\n{} finding(s) across {} host(s): {}.\n\n",
+        findings.len(),
+        hosts.len(),
+        hosts
+            .iter()
+            .map(|h| format!("`{}`", inline(h)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+    out.push_str(
+        "| # | Title | Host | Path | Reporter |\n|---|-------|------|------|----------|\n",
+    );
     for (n, f) in findings.iter().enumerate() {
-        out.push_str(&format!("| {} | {} | {} | {} | {} |\n", n + 1, inline(&f.title), inline(&f.host), inline(&f.path), inline(&f.reporter)));
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} |\n",
+            n + 1,
+            inline(&f.title),
+            inline(&f.host),
+            inline(&f.path),
+            inline(&f.reporter)
+        ));
     }
     out.push_str("\n## Findings\n");
     for (n, f) in findings.iter().enumerate() {
         out.push_str(&format!("\n### {}. {}\n\n", n + 1, inline(&f.title)));
-        out.push_str(&format!("- **Location:** `{}`\n", inline(f.url.as_deref().unwrap_or(&format!("{}{}", f.host, f.path)))));
+        out.push_str(&format!(
+            "- **Location:** `{}`\n",
+            inline(f.url.as_deref().unwrap_or(&format!("{}{}", f.host, f.path)))
+        ));
         if let Some(m) = &f.method {
             out.push_str(&format!("- **Method:** {}\n", inline(m)));
         }
         if let Some(s) = f.status {
             out.push_str(&format!("- **Response status:** {s}\n"));
         }
-        out.push_str(&format!("- **Reported by:** {} at {}\n- **Finding id:** {} (request {})\n\n", inline(&f.reporter), inline(&f.created_at), f.id, f.request_id));
-        match f.description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+        out.push_str(&format!(
+            "- **Reported by:** {} at {}\n- **Finding id:** {} (request {})\n\n",
+            inline(&f.reporter),
+            inline(&f.created_at),
+            f.id,
+            f.request_id
+        ));
+        match f
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+        {
             Some(d) => {
                 out.push_str(d);
                 out.push_str("\n\n");
@@ -102,11 +137,25 @@ impl Service {
             Some(ids) => {
                 let mut v = Vec::new();
                 for id in ids {
-                    v.push(p.finding(*id).await?.ok_or_else(|| Error::UnknownId(id.to_string()))?);
+                    v.push(
+                        p.finding(*id)
+                            .await?
+                            .ok_or_else(|| Error::UnknownId(id.to_string()))?,
+                    );
                 }
                 v
             }
-            None => p.findings(&FindingArgs { first: Some(1000), ..Default::default() }).await?.items.into_iter().map(|(_, f)| f).filter(|f| !f.hidden).collect(),
+            None => p
+                .findings(&FindingArgs {
+                    first: Some(1000),
+                    ..Default::default()
+                })
+                .await?
+                .items
+                .into_iter()
+                .map(|(_, f)| f)
+                .filter(|f| !f.hidden)
+                .collect(),
         };
         let mut out = Vec::new();
         for f in rows {
@@ -124,11 +173,13 @@ impl Service {
             if let Some(r) = p.request(f.request_id).await? {
                 let raw = p.raw(r.raw_id).await?;
                 rf.method = Some(r.method.clone());
-                rf.url = corvid_core::http::parse_head(&raw).map(|h| corvid_core::http::url_of(&h, &r.host, r.port as u16, r.is_tls));
+                rf.url = corvid_core::http::parse_head(&raw)
+                    .map(|h| corvid_core::http::url_of(&h, &r.host, r.port as u16, r.is_tls));
                 rf.request = Some(redact_secrets(&clip_http(&raw, 4096)));
                 if let Some(resp) = &r.response {
                     rf.status = Some(resp.status_code);
-                    rf.response = Some(redact_secrets(&clip_http(&p.raw(resp.raw_id).await?, 4096)));
+                    rf.response =
+                        Some(redact_secrets(&clip_http(&p.raw(resp.raw_id).await?, 4096)));
                 }
             }
             out.push(rf);

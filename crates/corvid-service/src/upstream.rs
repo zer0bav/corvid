@@ -10,13 +10,22 @@ use corvid_store::{NewUpstreamProxy, UpstreamProxyRow};
 use crate::{Result, Service, ServiceEvent};
 
 fn to_route(row: &UpstreamProxyRow) -> ProxyRoute {
-    let kind = if row.kind == "socks5" { ProxyKind::Socks5 } else { ProxyKind::Http };
+    let kind = if row.kind == "socks5" {
+        ProxyKind::Socks5
+    } else {
+        ProxyKind::Http
+    };
     let auth = match (&row.auth_user, &row.auth_pass) {
         (Some(u), Some(p)) => Some((u.clone(), p.clone())),
         (Some(u), None) => Some((u.clone(), String::new())),
         _ => None,
     };
-    ProxyRoute { kind, host: row.host.clone(), port: row.port as u16, auth }
+    ProxyRoute {
+        kind,
+        host: row.host.clone(),
+        port: row.port as u16,
+        auth,
+    }
 }
 
 impl Service {
@@ -35,8 +44,15 @@ impl Service {
         Ok(row)
     }
 
-    pub async fn set_upstream_proxy_enabled(&self, id: i64, enabled: bool) -> Result<Option<UpstreamProxyRow>> {
-        let row = self.workspace.set_upstream_proxy_enabled(id, enabled).await?;
+    pub async fn set_upstream_proxy_enabled(
+        &self,
+        id: i64,
+        enabled: bool,
+    ) -> Result<Option<UpstreamProxyRow>> {
+        let row = self
+            .workspace
+            .set_upstream_proxy_enabled(id, enabled)
+            .await?;
         if row.is_some() {
             self.apply_upstream_proxy().await?;
             self.emit(ServiceEvent::UpstreamProxiesChanged);

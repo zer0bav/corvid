@@ -45,40 +45,64 @@ pub struct Response {
 }
 
 pub fn header<'a>(headers: &'a [Header], name: &str) -> Option<&'a [u8]> {
-    headers.iter().rev().find(|h| h.name.eq_ignore_ascii_case(name)).map(|h| h.value.as_slice())
+    headers
+        .iter()
+        .rev()
+        .find(|h| h.name.eq_ignore_ascii_case(name))
+        .map(|h| h.value.as_slice())
 }
 
 fn header_has_token(headers: &[Header], name: &str, token: &str) -> bool {
-    headers.iter().filter(|h| h.name.eq_ignore_ascii_case(name)).any(|h| {
-        String::from_utf8_lossy(&h.value).split(',').any(|t| t.trim().eq_ignore_ascii_case(token))
-    })
+    headers
+        .iter()
+        .filter(|h| h.name.eq_ignore_ascii_case(name))
+        .any(|h| {
+            String::from_utf8_lossy(&h.value)
+                .split(',')
+                .any(|t| t.trim().eq_ignore_ascii_case(token))
+        })
 }
 
 fn is_chunked(headers: &[Header]) -> bool {
     headers
         .iter()
         .rfind(|h| h.name.eq_ignore_ascii_case("transfer-encoding"))
-        .is_some_and(|h| String::from_utf8_lossy(&h.value).rsplit(',').next().is_some_and(|t| t.trim().eq_ignore_ascii_case("chunked")))
+        .is_some_and(|h| {
+            String::from_utf8_lossy(&h.value)
+                .rsplit(',')
+                .next()
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("chunked"))
+        })
 }
 
 fn has_transfer_encoding(headers: &[Header]) -> bool {
-    headers.iter().any(|h| h.name.eq_ignore_ascii_case("transfer-encoding"))
+    headers
+        .iter()
+        .any(|h| h.name.eq_ignore_ascii_case("transfer-encoding"))
 }
 
 /// The message's Content-Length. Multiple headers (or comma-separated lists) are only
 /// accepted when every value is identical; anything else is a framing error.
 fn content_length(headers: &[Header]) -> Result<Option<usize>> {
     let mut found: Option<usize> = None;
-    for h in headers.iter().filter(|h| h.name.eq_ignore_ascii_case("content-length")) {
-        let s = std::str::from_utf8(&h.value).map_err(|_| Error::Http("invalid Content-Length".into()))?;
+    for h in headers
+        .iter()
+        .filter(|h| h.name.eq_ignore_ascii_case("content-length"))
+    {
+        let s = std::str::from_utf8(&h.value)
+            .map_err(|_| Error::Http("invalid Content-Length".into()))?;
         for part in s.split(',') {
             let part = part.trim();
             if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(Error::Http("invalid Content-Length".into()));
             }
-            let n: usize = part.parse().map_err(|_| Error::Http("invalid Content-Length".into()))?;
+            let n: usize = part
+                .parse()
+                .map_err(|_| Error::Http("invalid Content-Length".into()))?;
             match found {
-                Some(prev) if prev != n => return Err(Error::Http("conflicting Content-Length headers".into())),
+                Some(prev) if prev != n => {
+                    return Err(Error::Http("conflicting Content-Length headers".into()))
+                }
                 _ => found = Some(n),
             }
         }
@@ -92,10 +116,14 @@ fn request_framing(headers: &[Header]) -> Result<Option<Framing>> {
     let cl = content_length(headers)?;
     if has_transfer_encoding(headers) {
         if cl.is_some() {
-            return Err(Error::Http("both Transfer-Encoding and Content-Length present".into()));
+            return Err(Error::Http(
+                "both Transfer-Encoding and Content-Length present".into(),
+            ));
         }
         if !is_chunked(headers) {
-            return Err(Error::Http("Transfer-Encoding does not end in chunked".into()));
+            return Err(Error::Http(
+                "Transfer-Encoding does not end in chunked".into(),
+            ));
         }
         return Ok(Some(Framing::Chunked));
     }
@@ -146,7 +174,10 @@ pub struct Conn<S> {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
     pub fn new(io: S) -> Self {
-        Conn { io, buf: BytesMut::with_capacity(16 * 1024) }
+        Conn {
+            io,
+            buf: BytesMut::with_capacity(16 * 1024),
+        }
     }
 
     pub fn with_buffer(io: S, buf: BytesMut) -> Self {
@@ -172,20 +203,28 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
     /// Request line `(method, target)` of the next buffered message, reading until the
     /// head is complete. Nothing is consumed. `Ok(None)` on clean EOF.
     pub async fn peek_request_line(&mut self) -> Result<Option<(String, String)>> {
-        let Some(len) = self.head().await? else { return Ok(None) };
+        let Some(len) = self.head().await? else {
+            return Ok(None);
+        };
         let line_end = find(&self.buf[..len], b"\r\n").unwrap_or(len);
         let line = String::from_utf8_lossy(&self.buf[..line_end]);
         let mut parts = line.split(' ');
-        Ok(Some((parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string())))
+        Ok(Some((
+            parts.next().unwrap_or("").to_string(),
+            parts.next().unwrap_or("").to_string(),
+        )))
     }
 
     /// Value of a header in the next buffered request head, without consuming it.
     /// Reads until the head is complete. `Ok(None)` on clean EOF.
     pub async fn peek_header(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
-        let Some(head_len) = self.head().await? else { return Ok(None) };
+        let Some(head_len) = self.head().await? else {
+            return Ok(None);
+        };
         let mut hdrs = [httparse::EMPTY_HEADER; MAX_HEADERS];
         let mut req = httparse::Request::new(&mut hdrs);
-        req.parse(&self.buf[..head_len]).map_err(|e| Error::Http(e.to_string()))?;
+        req.parse(&self.buf[..head_len])
+            .map_err(|e| Error::Http(e.to_string()))?;
         Ok(header(&to_headers(req.headers), name).map(|v| v.to_vec()))
     }
 
@@ -199,7 +238,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
                 return Err(Error::TooLarge);
             }
             if !self.fill().await? {
-                return if self.buf.is_empty() { Ok(None) } else { Err(Error::Http("connection closed mid-head".into())) };
+                return if self.buf.is_empty() {
+                    Ok(None)
+                } else {
+                    Err(Error::Http("connection closed mid-head".into()))
+                };
             }
         }
     }
@@ -241,9 +284,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
                     return Err(Error::Http("connection closed in chunk header".into()));
                 }
             };
-            let line = std::str::from_utf8(&self.buf[pos..line_end]).map_err(|_| Error::Http("bad chunk size".into()))?;
+            let line = std::str::from_utf8(&self.buf[pos..line_end])
+                .map_err(|_| Error::Http("bad chunk size".into()))?;
             let size_s = line.split(';').next().unwrap_or("").trim();
-            let size = usize::from_str_radix(size_s, 16).map_err(|_| Error::Http(format!("bad chunk size {size_s:?}")))?;
+            let size = usize::from_str_radix(size_s, 16)
+                .map_err(|_| Error::Http(format!("bad chunk size {size_s:?}")))?;
             if size > MAX_BODY {
                 return Err(Error::TooLarge);
             }
@@ -292,10 +337,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
 
     /// Read one request. `Ok(None)` on clean EOF before any byte.
     pub async fn read_request(&mut self) -> Result<Option<Request>> {
-        let Some(head_len) = self.head().await? else { return Ok(None) };
+        let Some(head_len) = self.head().await? else {
+            return Ok(None);
+        };
         let mut hdrs = [httparse::EMPTY_HEADER; MAX_HEADERS];
         let mut req = httparse::Request::new(&mut hdrs);
-        let status = req.parse(&self.buf[..head_len]).map_err(|e| Error::Http(e.to_string()))?;
+        let status = req
+            .parse(&self.buf[..head_len])
+            .map_err(|e| Error::Http(e.to_string()))?;
         if !status.is_complete() {
             return Err(Error::Http("incomplete request head".into()));
         }
@@ -305,7 +354,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
         let headers = to_headers(req.headers);
 
         // The client waits for an interim response before sending the body.
-        let expects_continue = header(&headers, "expect").is_some_and(|v| v.eq_ignore_ascii_case(b"100-continue"));
+        let expects_continue =
+            header(&headers, "expect").is_some_and(|v| v.eq_ignore_ascii_case(b"100-continue"));
         if expects_continue && self.buf.len() == head_len && version == 1 {
             self.io.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await?;
             self.io.flush().await?;
@@ -317,29 +367,45 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
             None => head_len,
         };
         let raw = self.buf.split_to(end).freeze();
-        Ok(Some(Request { method, target, version, headers, head_len, raw }))
+        Ok(Some(Request {
+            method,
+            target,
+            version,
+            headers,
+            head_len,
+            raw,
+        }))
     }
 
     /// Read one response to a request with the given method.
     pub async fn read_response(&mut self, req_method: &str) -> Result<Response> {
         loop {
-            let head_len = self.head().await?.ok_or_else(|| Error::Http(crate::upstream::UPSTREAM_CLOSED.into()))?;
+            let head_len = self
+                .head()
+                .await?
+                .ok_or_else(|| Error::Http(crate::upstream::UPSTREAM_CLOSED.into()))?;
             let mut hdrs = [httparse::EMPTY_HEADER; MAX_HEADERS];
             let mut resp = httparse::Response::new(&mut hdrs);
-            resp.parse(&self.buf[..head_len]).map_err(|e| Error::Http(e.to_string()))?;
+            resp.parse(&self.buf[..head_len])
+                .map_err(|e| Error::Http(e.to_string()))?;
             let status = resp.code.unwrap_or(0);
             let version = resp.version.unwrap_or(1);
             let headers = to_headers(resp.headers);
 
             // Interim 1xx (except 101) responses are passed through as part of the raw.
-            let no_body = req_method.eq_ignore_ascii_case("HEAD") || (100..200).contains(&status) || status == 204 || status == 304;
+            let no_body = req_method.eq_ignore_ascii_case("HEAD")
+                || (100..200).contains(&status)
+                || status == 204
+                || status == 304;
             let mut close_delimited = false;
             let end = if no_body {
                 head_len
             } else if is_chunked(&headers) {
                 // Chunked wins over any Content-Length (RFC 9112 6.3).
                 self.chunked_end(head_len).await?
-            } else if let (false, Some(n)) = (has_transfer_encoding(&headers), content_length(&headers)?) {
+            } else if let (false, Some(n)) =
+                (has_transfer_encoding(&headers), content_length(&headers)?)
+            {
                 self.need_body(head_len, n).await?
             } else {
                 close_delimited = true;
@@ -356,7 +422,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
                 continue;
             }
             let raw = self.buf.split_to(end).freeze();
-            return Ok(Response { status, version, headers, head_len, raw, close_delimited });
+            return Ok(Response {
+                status,
+                version,
+                headers,
+                head_len,
+                raw,
+                close_delimited,
+            });
         }
     }
 
@@ -372,7 +445,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
 }
 
 fn to_headers(h: &[httparse::Header<'_>]) -> Vec<Header> {
-    h.iter().map(|h| Header { name: h.name.to_string(), value: h.value.to_vec() }).collect()
+    h.iter()
+        .map(|h| Header {
+            name: h.name.to_string(),
+            value: h.value.to_vec(),
+        })
+        .collect()
 }
 
 pub fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -383,7 +461,10 @@ pub fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 pub fn with_target(raw: &[u8], target: &str) -> Vec<u8> {
     let line_end = find(raw, b"\r\n").unwrap_or(raw.len());
     let line = &raw[..line_end];
-    let (Some(a), Some(b)) = (line.iter().position(|&c| c == b' '), line.iter().rposition(|&c| c == b' ')) else {
+    let (Some(a), Some(b)) = (
+        line.iter().position(|&c| c == b' '),
+        line.iter().rposition(|&c| c == b' '),
+    ) else {
         return raw.to_vec();
     };
     if a >= b {
@@ -409,7 +490,8 @@ mod tests {
 
     #[tokio::test]
     async fn preserves_raw_bytes_and_case() {
-        let raw = b"POST /x?y=1 HTTP/1.1\r\nhOsT: a\r\nX-Weird:  v \r\nContent-Length: 3\r\n\r\nabcEXTRA";
+        let raw =
+            b"POST /x?y=1 HTTP/1.1\r\nhOsT: a\r\nX-Weird:  v \r\nContent-Length: 3\r\n\r\nabcEXTRA";
         let r = parse_req(raw).await.unwrap().unwrap();
         assert_eq!(r.method, "POST");
         assert_eq!(&r.raw[..], &raw[..raw.len() - 5]);
@@ -427,7 +509,9 @@ mod tests {
     #[tokio::test]
     async fn response_close_delimited_and_head() {
         let (mut a, b) = tokio::io::duplex(1 << 16);
-        a.write_all(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.0 200 OK\r\nServer: x\r\n\r\nbody...").await.unwrap();
+        a.write_all(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.0 200 OK\r\nServer: x\r\n\r\nbody...")
+            .await
+            .unwrap();
         drop(a);
         let r = Conn::new(b).read_response("GET").await.unwrap();
         assert_eq!(r.status, 200);
@@ -435,7 +519,9 @@ mod tests {
         assert!(r.raw.ends_with(b"body..."));
 
         let (mut a, b) = tokio::io::duplex(1 << 16);
-        a.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n").await.unwrap();
+        a.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n")
+            .await
+            .unwrap();
         let r = Conn::new(b).read_response("HEAD").await.unwrap();
         assert!(r.keep_alive());
         assert_eq!(r.raw.len(), r.head_len);
@@ -444,9 +530,14 @@ mod tests {
     #[tokio::test]
     async fn peek_header_does_not_consume() {
         let (mut a, b) = tokio::io::duplex(1 << 16);
-        a.write_all(b"GET /p HTTP/1.1\r\nHost: ex.com:8443\r\nX-A: 1\r\n\r\n").await.unwrap();
+        a.write_all(b"GET /p HTTP/1.1\r\nHost: ex.com:8443\r\nX-A: 1\r\n\r\n")
+            .await
+            .unwrap();
         let mut conn = Conn::new(b);
-        assert_eq!(conn.peek_header("host").await.unwrap().as_deref(), Some(&b"ex.com:8443"[..]));
+        assert_eq!(
+            conn.peek_header("host").await.unwrap().as_deref(),
+            Some(&b"ex.com:8443"[..])
+        );
         assert!(conn.peek_header("missing").await.unwrap().is_none());
         // The request is still fully readable afterwards.
         let req = conn.read_request().await.unwrap().unwrap();
@@ -465,10 +556,17 @@ mod tests {
             b"POST / HTTP/1.1\r\nContent-Length: 18446744073709551615\r\n\r\n",
             b"POST / HTTP/1.1\r\nContent-Length: 99999999999999999999999\r\n\r\n",
         ] {
-            assert!(parse_req(raw).await.is_err(), "{:?}", String::from_utf8_lossy(raw));
+            assert!(
+                parse_req(raw).await.is_err(),
+                "{:?}",
+                String::from_utf8_lossy(raw)
+            );
         }
         // Identical duplicates are fine.
-        let r = parse_req(b"POST / HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\nabc").await.unwrap().unwrap();
+        let r = parse_req(b"POST / HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 3\r\n\r\nabc")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(r.body(), b"abc");
     }
 
@@ -506,6 +604,9 @@ mod tests {
 
     #[test]
     fn rewrite_target() {
-        assert_eq!(with_target(b"GET http://a/b?c HTTP/1.1\r\nHost: a\r\n\r\n", "/b?c"), b"GET /b?c HTTP/1.1\r\nHost: a\r\n\r\n");
+        assert_eq!(
+            with_target(b"GET http://a/b?c HTTP/1.1\r\nHost: a\r\n\r\n", "/b?c"),
+            b"GET /b?c HTTP/1.1\r\nHost: a\r\n\r\n"
+        );
     }
 }

@@ -32,13 +32,23 @@ impl Workspace {
         // Captured traffic, tokens and credentials live here: owner-only access.
         restrict_dir(data_dir)?;
         restrict_dir(&data_dir.join("projects"))?;
-        let opts = SqliteConnectOptions::from_str(&format!("sqlite://{}", data_dir.join("config.sqlite").display()))?
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal);
-        let pool = SqlitePoolOptions::new().max_connections(4).connect_with(opts).await?;
+        let opts = SqliteConnectOptions::from_str(&format!(
+            "sqlite://{}",
+            data_dir.join("config.sqlite").display()
+        ))?
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(4)
+            .connect_with(opts)
+            .await?;
         MIGRATOR.run(&pool).await?;
         restrict_sqlite_files(data_dir);
-        let ws = Workspace { data_dir: data_dir.to_path_buf(), pool, current: RwLock::new(None) };
+        let ws = Workspace {
+            data_dir: data_dir.to_path_buf(),
+            pool,
+            current: RwLock::new(None),
+        };
         if let Err(e) = ws.purge_tokens(Self::MAX_STORED_TOKENS).await {
             tracing::warn!(error = %e, "failed to purge old auth tokens");
         }
@@ -51,7 +61,12 @@ impl Workspace {
 
     /// Read a global (app-wide) setting.
     pub async fn kv_get(&self, key: &str) -> Result<Option<String>> {
-        Ok(sqlx::query_scalar("SELECT value FROM settings WHERE key = ?").bind(key).fetch_optional(&self.pool).await?)
+        Ok(
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+                .bind(key)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
     }
 
     /// Write (or, with `None`, clear) a global setting.
@@ -65,7 +80,10 @@ impl Workspace {
                     .await?;
             }
             None => {
-                sqlx::query("DELETE FROM settings WHERE key = ?").bind(key).execute(&self.pool).await?;
+                sqlx::query("DELETE FROM settings WHERE key = ?")
+                    .bind(key)
+                    .execute(&self.pool)
+                    .await?;
             }
         }
         Ok(())
@@ -73,18 +91,27 @@ impl Workspace {
 
     /// Read a global setting as JSON; `None` if unset or unparsable.
     pub async fn kv_json<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
-        Ok(self.kv_get(key).await?.and_then(|s| serde_json::from_str(&s).ok()))
+        Ok(self
+            .kv_get(key)
+            .await?
+            .and_then(|s| serde_json::from_str(&s).ok()))
     }
 
     /// Write a global setting as JSON.
     pub async fn kv_set_json<T: serde::Serialize>(&self, key: &str, value: &T) -> Result<()> {
-        self.kv_set(key, Some(&serde_json::to_string(value).expect("serializes"))).await
+        self.kv_set(
+            key,
+            Some(&serde_json::to_string(value).expect("serializes")),
+        )
+        .await
     }
 
     pub async fn projects(&self) -> Result<Vec<ProjectInfo>> {
-        let rows = sqlx::query("SELECT id, name, created_at, updated_at, temporary FROM projects ORDER BY created_at")
-            .fetch_all(&self.pool)
-            .await?;
+        let rows = sqlx::query(
+            "SELECT id, name, created_at, updated_at, temporary FROM projects ORDER BY created_at",
+        )
+        .fetch_all(&self.pool)
+        .await?;
         rows.iter()
             .map(|r| {
                 Ok(ProjectInfo {
@@ -99,7 +126,11 @@ impl Workspace {
     }
 
     pub async fn project_info(&self, id: &str) -> Result<ProjectInfo> {
-        self.projects().await?.into_iter().find(|p| p.id == id).ok_or(Error::NotFound)
+        self.projects()
+            .await?
+            .into_iter()
+            .find(|p| p.id == id)
+            .ok_or(Error::NotFound)
     }
 
     pub async fn create_project(&self, name: &str, temporary: bool) -> Result<ProjectInfo> {
@@ -140,7 +171,11 @@ impl Workspace {
         if self.current().await.is_some_and(|p| p.id == id) {
             return Err(Error::Conflict("cannot delete the selected project".into()));
         }
-        let n = sqlx::query("DELETE FROM projects WHERE id = ?").bind(id).execute(&self.pool).await?.rows_affected();
+        let n = sqlx::query("DELETE FROM projects WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
         if n == 0 {
             return Err(Error::NotFound);
         }
@@ -173,8 +208,13 @@ impl Workspace {
     /// Drop tokens whose access token expired over a month ago (past any sensible
     /// refresh), then the oldest ones beyond `max`.
     pub async fn purge_tokens(&self, max: usize) -> Result<u64> {
-        let cutoff = corvid_httpql::sql::format_date(&(chrono::Utc::now() - chrono::Duration::days(30)));
-        let mut n = sqlx::query("DELETE FROM auth_tokens WHERE expires_at < ?").bind(cutoff).execute(&self.pool).await?.rows_affected();
+        let cutoff =
+            corvid_httpql::sql::format_date(&(chrono::Utc::now() - chrono::Duration::days(30)));
+        let mut n = sqlx::query("DELETE FROM auth_tokens WHERE expires_at < ?")
+            .bind(cutoff)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
         n += sqlx::query(
             "DELETE FROM auth_tokens WHERE access_token NOT IN (SELECT access_token FROM auth_tokens ORDER BY created_at DESC, rowid DESC LIMIT ?)",
         )
@@ -191,9 +231,10 @@ impl Workspace {
 
     /// Re-open the last selected project, or create and select a default one.
     pub async fn restore_or_default(&self) -> Result<Arc<Project>> {
-        let last: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = 'selected_project'")
-            .fetch_optional(&self.pool)
-            .await?;
+        let last: Option<String> =
+            sqlx::query_scalar("SELECT value FROM settings WHERE key = 'selected_project'")
+                .fetch_optional(&self.pool)
+                .await?;
         if let Some(id) = last {
             if self.project_info(&id).await.is_ok() {
                 return self.select_project(&id).await;
@@ -224,11 +265,17 @@ fn restrict_sqlite_files(dir: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
         for e in entries.flatten() {
             let name = e.file_name();
-            if name.to_string_lossy().contains(".sqlite") && e.file_type().is_ok_and(|t| t.is_file()) {
-                if let Err(err) = std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(0o600)) {
+            if name.to_string_lossy().contains(".sqlite")
+                && e.file_type().is_ok_and(|t| t.is_file())
+            {
+                if let Err(err) =
+                    std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(0o600))
+                {
                     tracing::warn!(path = %e.path().display(), error = %err, "could not restrict database file permissions");
                 }
             }
@@ -265,7 +312,10 @@ mod tests {
             last = Some(ws.issue_token("guest").await.unwrap());
         }
         ws.purge_tokens(2).await.unwrap();
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_tokens").fetch_one(&ws.pool).await.unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_tokens")
+            .fetch_one(&ws.pool)
+            .await
+            .unwrap();
         assert_eq!(n, 2);
         let last = last.unwrap();
         assert!(ws.token_valid(&last.access_token).await.unwrap());

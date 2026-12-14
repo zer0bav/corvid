@@ -9,7 +9,11 @@ pub struct Timestamp(pub i64);
 impl Timestamp {
     /// From a stored RFC 3339 string.
     pub fn from_stored(s: &str) -> Self {
-        Timestamp(chrono::DateTime::parse_from_rfc3339(s).map(|d| d.timestamp_millis()).unwrap_or(0))
+        Timestamp(
+            chrono::DateTime::parse_from_rfc3339(s)
+                .map(|d| d.timestamp_millis())
+                .unwrap_or(0),
+        )
     }
 }
 
@@ -17,7 +21,10 @@ impl Timestamp {
 impl ScalarType for Timestamp {
     fn parse(value: Value) -> InputValueResult<Self> {
         match value {
-            Value::Number(n) => n.as_i64().map(Timestamp).ok_or_else(|| InputValueError::custom("expected an integer")),
+            Value::Number(n) => n
+                .as_i64()
+                .map(Timestamp)
+                .ok_or_else(|| InputValueError::custom("expected an integer")),
             other => Err(InputValueError::expected_type(other)),
         }
     }
@@ -49,7 +56,10 @@ pub struct Blob(pub Vec<u8>);
 impl ScalarType for Blob {
     fn parse(value: Value) -> InputValueResult<Self> {
         match value {
-            Value::String(s) => STANDARD.decode(s).map(Blob).map_err(|_| InputValueError::custom("invalid base64")),
+            Value::String(s) => STANDARD
+                .decode(s)
+                .map(Blob)
+                .map_err(|_| InputValueError::custom("invalid base64")),
             other => Err(InputValueError::expected_type(other)),
         }
     }
@@ -64,7 +74,9 @@ pub struct JsonObject(pub serde_json::Value);
 #[Scalar(name = "JsonObject")]
 impl ScalarType for JsonObject {
     fn parse(value: Value) -> InputValueResult<Self> {
-        let json = value.into_json().map_err(|e| InputValueError::custom(e.to_string()))?;
+        let json = value
+            .into_json()
+            .map_err(|e| InputValueError::custom(e.to_string()))?;
         if json.is_object() {
             Ok(JsonObject(json))
         } else {
@@ -84,7 +96,10 @@ macro_rules! int_scalar {
         impl ScalarType for $name {
             fn parse(value: Value) -> InputValueResult<Self> {
                 match value {
-                    Value::Number(n) => n.as_i64().map($name).ok_or_else(|| InputValueError::custom("expected an integer")),
+                    Value::Number(n) => n
+                        .as_i64()
+                        .map($name)
+                        .ok_or_else(|| InputValueError::custom("expected an integer")),
                     other => Err(InputValueError::expected_type(other)),
                 }
             }
@@ -103,8 +118,12 @@ impl ScalarType for Port {
     fn parse(value: Value) -> InputValueResult<Self> {
         match value {
             Value::Number(n) => {
-                let n = n.as_i64().ok_or_else(|| InputValueError::custom("expected an integer"))?;
-                u16::try_from(n).map(|_| Port(n)).map_err(|_| InputValueError::custom(format!("port {n} is out of range (0-65535)")))
+                let n = n
+                    .as_i64()
+                    .ok_or_else(|| InputValueError::custom("expected an integer"))?;
+                u16::try_from(n).map(|_| Port(n)).map_err(|_| {
+                    InputValueError::custom(format!("port {n} is out of range (0-65535)"))
+                })
             }
             other => Err(InputValueError::expected_type(other)),
         }
@@ -147,7 +166,12 @@ mod tests {
 
     #[test]
     fn port_range_is_checked() {
-        assert_eq!(<Port as ScalarType>::parse(Value::from(443)).ok().map(|p| p.0), Some(443));
+        assert_eq!(
+            <Port as ScalarType>::parse(Value::from(443))
+                .ok()
+                .map(|p| p.0),
+            Some(443)
+        );
         assert!(<Port as ScalarType>::parse(Value::from(65536)).is_err());
         assert!(<Port as ScalarType>::parse(Value::from(-1)).is_err());
         assert!(<Port as ScalarType>::parse(Value::from(66_000)).is_err());

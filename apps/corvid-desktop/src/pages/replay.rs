@@ -2,6 +2,10 @@
 //! collections, with session tabs, environment variables and a response diff
 //! against the previous attempt.
 
+use corvid_service::model::{Connection, ReplaySession};
+use corvid_service::replay::RequestSource;
+use corvid_store::Stored;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
 use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState};
@@ -10,10 +14,6 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gpui_kit::assets::IconName;
-use corvid_service::model::{Connection, ReplaySession};
-use corvid_service::replay::RequestSource;
-use corvid_store::Stored;
 
 use crate::app::recv;
 use crate::backend::BackendHandle;
@@ -112,7 +112,10 @@ impl ReplayPage {
         let subs = vec![
             // Ctrl/Cmd+Enter in the request editor sends it.
             cx.subscribe(&req, |this, _, ev: &InputEvent, cx| {
-                if let InputEvent::PressEnter { secondary: true, .. } = ev {
+                if let InputEvent::PressEnter {
+                    secondary: true, ..
+                } = ev
+                {
                     this.send(cx);
                 }
             }),
@@ -171,7 +174,9 @@ impl ReplayPage {
 
     fn reload_variables(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.variables().await.unwrap_or_default() });
+        let fut = self
+            .backend
+            .call(async move { svc.variables().await.unwrap_or_default() });
         cx.spawn(async move |this, cx| {
             if let Ok(vars) = fut.await {
                 let _ = this.update(cx, |this, cx| {
@@ -195,10 +200,16 @@ impl ReplayPage {
     // ---- tabs ---------------------------------------------------------------------------------
 
     fn close_tab(&mut self, id: i64, cx: &mut Context<Self>) {
-        let Some(pos) = self.tabs.iter().position(|t| *t == id) else { return };
+        let Some(pos) = self.tabs.iter().position(|t| *t == id) else {
+            return;
+        };
         self.tabs.remove(pos);
         if self.selected == Some(id) {
-            let next = self.tabs.get(pos).or_else(|| pos.checked_sub(1).and_then(|p| self.tabs.get(p))).copied();
+            let next = self
+                .tabs
+                .get(pos)
+                .or_else(|| pos.checked_sub(1).and_then(|p| self.tabs.get(p)))
+                .copied();
             match next {
                 Some(next) => self.open(next, cx),
                 None => self.clear_selection(),
@@ -220,7 +231,13 @@ impl ReplayPage {
 
     // ---- collections and renames ----------------------------------------------------------------
 
-    fn start_rename(&mut self, target: Rename, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_rename(
+        &mut self,
+        target: Rename,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.renaming = Some(target);
         self.rename_input.update(cx, |s, cx| {
             s.set_value(name, window, cx);
@@ -230,7 +247,9 @@ impl ReplayPage {
     }
 
     fn commit_rename(&mut self, cx: &mut Context<Self>) {
-        let Some(target) = self.renaming.take() else { return };
+        let Some(target) = self.renaming.take() else {
+            return;
+        };
         let name = self.rename_input.read(cx).value().trim().to_string();
         cx.notify();
         if name.is_empty() {
@@ -248,7 +267,12 @@ impl ReplayPage {
     }
 
     /// Reload after a backend change; show `what: error` on failure.
-    fn after(&mut self, fut: impl std::future::Future<Output = Result<Result<(), String>, String>> + 'static, what: &'static str, cx: &mut Context<Self>) {
+    fn after(
+        &mut self,
+        fut: impl std::future::Future<Output = Result<Result<(), String>, String>> + 'static,
+        what: &'static str,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -263,7 +287,11 @@ impl ReplayPage {
 
     fn new_collection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.create_replay_collection("New collection").await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.create_replay_collection("New collection")
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn_in(window, async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update_in(cx, |this, window, cx| {
@@ -272,7 +300,9 @@ impl ReplayPage {
                         this.collections.push((c.id, c.data.name.clone()));
                         this.start_rename(Rename::Collection(c.id), c.data.name, window, cx);
                     }
-                    Err(e) => this.error = Some(format!("Could not create the collection: {e}").into()),
+                    Err(e) => {
+                        this.error = Some(format!("Could not create the collection: {e}").into())
+                    }
                 }
                 cx.notify();
             });
@@ -282,13 +312,27 @@ impl ReplayPage {
 
     fn delete_collection(&mut self, id: i64, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.delete_replay_collection(id).await.map(|_| ()).map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.delete_replay_collection(id)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
         self.after(fut, "Could not delete the collection", cx);
     }
 
     fn confirm_delete_collection(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.collections.iter().find(|(c, _)| *c == id).map(|(_, n)| n.clone()).unwrap_or_default();
-        let n = self.sessions.iter().filter(|s| s.collection_id == id).count();
+        let name = self
+            .collections
+            .iter()
+            .find(|(c, _)| *c == id)
+            .map(|(_, n)| n.clone())
+            .unwrap_or_default();
+        let n = self
+            .sessions
+            .iter()
+            .filter(|s| s.collection_id == id)
+            .count();
         ui::confirm(
             window,
             cx,
@@ -301,13 +345,22 @@ impl ReplayPage {
 
     fn move_session(&mut self, id: i64, collection_id: i64, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.move_replay_session(id, collection_id).await.map(|_| ()).map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.move_replay_session(id, collection_id)
+                .await
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
         self.after(fut, "Could not move the session", cx);
     }
 
     fn new_session_in(&mut self, collection_id: Option<i64>, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.create_replay_session(RequestSource::Empty, collection_id, None).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.create_replay_session(RequestSource::Empty, collection_id, None)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(s)) = fut.await {
                 let _ = this.update(cx, |this, cx| this.open(s.id, cx));
@@ -317,8 +370,20 @@ impl ReplayPage {
     }
 
     fn confirm_delete_session(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.sessions.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
-        ui::confirm(window, cx, "Delete Replay session?", format!("\"{name}\" and all its attempts will be removed."), "Delete session", move |this, _, cx| this.delete(id, cx));
+        let name = self
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        ui::confirm(
+            window,
+            cx,
+            "Delete Replay session?",
+            format!("\"{name}\" and all its attempts will be removed."),
+            "Delete session",
+            move |this, _, cx| this.delete(id, cx),
+        );
     }
 
     // ---- response diff --------------------------------------------------------------------------
@@ -336,7 +401,8 @@ impl ReplayPage {
             return;
         }
         let a = corvid_core::http::display_text(prev, corvid_core::http::MAX_DISPLAY_BODY).0;
-        let b = corvid_core::http::display_text(&self.cur_resp, corvid_core::http::MAX_DISPLAY_BODY).0;
+        let b =
+            corvid_core::http::display_text(&self.cur_resp, corvid_core::http::MAX_DISPLAY_BODY).0;
         if a == b {
             self.diff_note = Some("Identical to the previous response".into());
             return;
@@ -360,15 +426,27 @@ impl ReplayPage {
     }
 
     fn send_to_automate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.active_request else { return };
-        window.dispatch_action(Box::new(ui::SendRequest { id, dest: ui::SendDest::Automate }), cx);
+        let Some(id) = self.active_request else {
+            return;
+        };
+        window.dispatch_action(
+            Box::new(ui::SendRequest {
+                id,
+                dest: ui::SendDest::Automate,
+            }),
+            cx,
+        );
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
         let fut = self.backend.call(async move {
             let sessions = svc.replay_sessions().await.map_err(|e| e.to_string())?;
-            let cols = svc.replay_collections().await.map(|v| v.into_iter().map(|c| (c.id, c.name.clone())).collect()).unwrap_or_default();
+            let cols = svc
+                .replay_collections()
+                .await
+                .map(|v| v.into_iter().map(|c| (c.id, c.name.clone())).collect())
+                .unwrap_or_default();
             Ok::<_, String>((sessions, cols))
         });
         cx.spawn(async move |this, cx| {
@@ -382,7 +460,9 @@ impl ReplayPage {
                         let sessions = &this.sessions;
                         this.tabs.retain(|t| sessions.iter().any(|s| s.id == *t));
                         this.error = None;
-                        if this.selected.is_none() || !this.sessions.iter().any(|s| Some(s.id) == this.selected) {
+                        if this.selected.is_none()
+                            || !this.sessions.iter().any(|s| Some(s.id) == this.selected)
+                        {
                             if let Some(id) = first {
                                 this.open(id, cx);
                             }
@@ -402,7 +482,9 @@ impl ReplayPage {
             while let Ok(ev) = recv(&mut rx).await {
                 use corvid_service::ServiceEvent as E;
                 let alive = match ev {
-                    E::ReplayChanged | E::ProjectChanged => this.update(cx, |this, cx| this.reload(cx)),
+                    E::ReplayChanged | E::ProjectChanged => {
+                        this.update(cx, |this, cx| this.reload(cx))
+                    }
                     E::EnvironmentsChanged => this.update(cx, |this, cx| this.reload_variables(cx)),
                     _ => Ok(()),
                 };
@@ -428,7 +510,8 @@ impl ReplayPage {
             let entry = svc.replay_entry(entry_id).await.ok().flatten()?;
             let (raw_bytes, conn) = entry.current();
             // Binary or huge bodies are shown abbreviated; `send` restores them.
-            let (raw, abbreviated) = corvid_core::http::display_text(raw_bytes, corvid_core::http::MAX_DISPLAY_BODY);
+            let (raw, abbreviated) =
+                corvid_core::http::display_text(raw_bytes, corvid_core::http::MAX_DISPLAY_BODY);
             let original = abbreviated.then(|| (raw.clone(), raw_bytes.to_vec()));
             let conn = conn.clone();
             let p = ws.current().await;
@@ -477,7 +560,17 @@ impl ReplayPage {
                     }
                 }
             }
-            Some(Opened { entry_id, raw, original, conn, resp, prev_resp, request_id: entry.request_id, error: entry.error.clone(), attempts })
+            Some(Opened {
+                entry_id,
+                raw,
+                original,
+                conn,
+                resp,
+                prev_resp,
+                request_id: entry.request_id,
+                error: entry.error.clone(),
+                attempts,
+            })
         });
         cx.spawn(async move |this, cx| {
             let got = fut.await.ok().flatten();
@@ -511,7 +604,11 @@ impl ReplayPage {
 
     fn new_session(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.create_replay_session(RequestSource::Empty, None, None).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.create_replay_session(RequestSource::Empty, None, None)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(s)) = fut.await {
                 let _ = this.update(cx, |this, cx| this.open(s.id, cx));
@@ -522,7 +619,11 @@ impl ReplayPage {
 
     fn delete(&mut self, id: i64, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.delete_replay_sessions(&[id]).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.delete_replay_sessions(&[id])
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let _ = fut.await;
             let _ = this.update(cx, |this, cx| {
@@ -540,7 +641,9 @@ impl ReplayPage {
     }
 
     fn send(&mut self, cx: &mut Context<Self>) {
-        let (Some(session_id), Some(entry_id)) = (self.selected, self.active_entry) else { return };
+        let (Some(session_id), Some(entry_id)) = (self.selected, self.active_entry) else {
+            return;
+        };
         if self.sending {
             return;
         }
@@ -551,27 +654,45 @@ impl ReplayPage {
             None => text.into_bytes(),
         };
         let host = self.host.read(cx).value().trim().to_string();
-        let port: u16 = self.port.read(cx).value().trim().parse().unwrap_or(if self.tls { 443 } else { 80 });
-        let conn = Connection { host, port, is_tls: self.tls, sni: None };
+        let port: u16 = self
+            .port
+            .read(cx)
+            .value()
+            .trim()
+            .parse()
+            .unwrap_or(if self.tls { 443 } else { 80 });
+        let conn = Connection {
+            host,
+            port,
+            is_tls: self.tls,
+            sni: None,
+        };
         let svc = self.backend.service();
         let ws = self.backend.server.workspace.clone();
         self.sending = true;
         self.error = None;
         cx.notify();
         let fut = self.backend.call(async move {
-            svc.update_replay_draft(entry_id, raw, conn).await.map_err(|e| e.to_string())?;
-            let entry = svc.send_replay(session_id).await.map_err(|e| e.to_string())?;
+            svc.update_replay_draft(entry_id, raw, conn)
+                .await
+                .map_err(|e| e.to_string())?;
+            let entry = svc
+                .send_replay(session_id)
+                .await
+                .map_err(|e| e.to_string())?;
             let (raw, c) = entry.current();
             let sent_raw = raw.len();
             let conn = c.clone();
             let resp = match entry.request_id {
-                Some(rid) => (async {
-                    let p = ws.current().await?;
-                    let r = p.request(rid).await.ok().flatten()?;
-                    let s = r.response.as_ref()?;
-                    p.raw(s.raw_id).await.ok()
-                })
-                .await,
+                Some(rid) => {
+                    (async {
+                        let p = ws.current().await?;
+                        let r = p.request(rid).await.ok().flatten()?;
+                        let s = r.response.as_ref()?;
+                        p.raw(s.raw_id).await.ok()
+                    })
+                    .await
+                }
                 None => None,
             };
             Ok::<_, String>((entry.id, sent_raw, conn, resp, entry.error.clone()))
@@ -597,22 +718,31 @@ impl ReplayPage {
     fn apply_load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(load) = self.load.take() else { return };
         self.tls = load.tls;
-        self.req.update(cx, |e, cx| e.set_value(load.raw, window, cx));
+        self.req
+            .update(cx, |e, cx| e.set_value(load.raw, window, cx));
         self.cur_resp = load.resp.clone();
         self.prev_resp = load.prev_resp;
         if self.diff_on {
             self.compute_diff(cx);
         }
         self.resp.update(cx, |d, cx| d.set_raw(load.resp, cx));
-        self.host.update(cx, |s, cx| s.set_value(load.host, window, cx));
-        self.port.update(cx, |s, cx| s.set_value(load.port, window, cx));
+        self.host
+            .update(cx, |s, cx| s.set_value(load.host, window, cx));
+        self.port
+            .update(cx, |s, cx| s.set_value(load.port, window, cx));
     }
 
     /// Make an earlier attempt the active one and load it.
     fn pick_attempt(&mut self, entry_id: i64, cx: &mut Context<Self>) {
-        let Some(session_id) = self.selected else { return };
+        let Some(session_id) = self.selected else {
+            return;
+        };
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.set_active_replay_entry(session_id, entry_id).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.set_active_replay_entry(session_id, entry_id)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| match r {
@@ -627,7 +757,13 @@ impl ReplayPage {
     }
 
     fn step_attempt(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(pos) = self.attempts.iter().position(|a| Some(a.id) == self.active_entry) else { return };
+        let Some(pos) = self
+            .attempts
+            .iter()
+            .position(|a| Some(a.id) == self.active_entry)
+        else {
+            return;
+        };
         let next = pos as isize + delta;
         if next < 0 || next as usize >= self.attempts.len() {
             return;
@@ -639,15 +775,30 @@ impl ReplayPage {
     fn copy_curl(&mut self, cx: &mut Context<Self>) {
         let raw = self.req.read(cx).value().to_string();
         let host = self.host.read(cx).value().trim().to_string();
-        let port: u16 = self.port.read(cx).value().trim().parse().unwrap_or(if self.tls { 443 } else { 80 });
-        cx.write_to_clipboard(ClipboardItem::new_string(corvid_core::http::to_curl(raw.as_bytes(), &host, port, self.tls)));
+        let port: u16 = self
+            .port
+            .read(cx)
+            .value()
+            .trim()
+            .parse()
+            .unwrap_or(if self.tls { 443 } else { 80 });
+        cx.write_to_clipboard(ClipboardItem::new_string(corvid_core::http::to_curl(
+            raw.as_bytes(),
+            &host,
+            port,
+            self.tls,
+        )));
         self.flash = Some("Copied as cURL".into());
         cx.notify();
     }
 
     fn sessions_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // Every collection (even empty ones), then sessions whose collection is gone.
-        let mut groups: Vec<SessionGroup<'_>> = self.collections.iter().map(|(id, n)| (Some(*id), n.clone(), Vec::new())).collect();
+        let mut groups: Vec<SessionGroup<'_>> = self
+            .collections
+            .iter()
+            .map(|(id, n)| (Some(*id), n.clone(), Vec::new()))
+            .collect();
         for s in &self.sessions {
             if let Some(i) = groups.iter().position(|g| g.0 == Some(s.collection_id)) {
                 groups[i].2.push(s);
@@ -672,7 +823,11 @@ impl ReplayPage {
                         .items_center()
                         .child(ui::icon(IconName::FolderOpen, 12., theme::FG_FAINT))
                         .child(if renaming_col {
-                            div().flex_1().min_w_0().child(Input::new(&self.rename_input).xsmall()).into_any_element()
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&self.rename_input).xsmall())
+                                .into_any_element()
                         } else {
                             div()
                                 .flex_1()
@@ -686,25 +841,63 @@ impl ReplayPage {
                                 .child(name.to_uppercase())
                                 .into_any_element()
                         })
-                        .child(div().text_xs().text_color(c(theme::FG_FAINT)).child(n.to_string()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(c(theme::FG_FAINT))
+                                .child(n.to_string()),
+                        )
                         .when_some(cid, |el, cid| {
                             let weak = weak.clone();
                             let name = name.clone();
-                            el.child(Button::new(("cmenu", cid as usize)).icon(IconName::EllipsisVertical).ghost().xsmall().tooltip("Collection actions").dropdown_menu(move |menu, _, _| {
-                                let (w1, w2, w3) = (weak.clone(), weak.clone(), weak.clone());
-                                let name = name.clone();
-                                menu.item(PopupMenuItem::new("New session here").icon(IconName::Plus).on_click(move |_, _, cx: &mut App| {
-                                    let _ = w1.update(cx, |this, cx| this.new_session_in(Some(cid), cx));
-                                }))
-                                .item(PopupMenuItem::new("Rename collection").icon(IconName::Pencil).on_click(move |_, window, cx: &mut App| {
-                                    let name = name.clone();
-                                    let _ = w2.update(cx, |this, cx| this.start_rename(Rename::Collection(cid), name, window, cx));
-                                }))
-                                .separator()
-                                .item(PopupMenuItem::new("Delete collection").icon(IconName::Trash).on_click(move |_, window, cx: &mut App| {
-                                    let _ = w3.update(cx, |this, cx| this.confirm_delete_collection(cid, window, cx));
-                                }))
-                            }))
+                            el.child(
+                                Button::new(("cmenu", cid as usize))
+                                    .icon(IconName::EllipsisVertical)
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip("Collection actions")
+                                    .dropdown_menu(move |menu, _, _| {
+                                        let (w1, w2, w3) =
+                                            (weak.clone(), weak.clone(), weak.clone());
+                                        let name = name.clone();
+                                        menu.item(
+                                            PopupMenuItem::new("New session here")
+                                                .icon(IconName::Plus)
+                                                .on_click(move |_, _, cx: &mut App| {
+                                                    let _ = w1.update(cx, |this, cx| {
+                                                        this.new_session_in(Some(cid), cx)
+                                                    });
+                                                }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new("Rename collection")
+                                                .icon(IconName::Pencil)
+                                                .on_click(move |_, window, cx: &mut App| {
+                                                    let name = name.clone();
+                                                    let _ = w2.update(cx, |this, cx| {
+                                                        this.start_rename(
+                                                            Rename::Collection(cid),
+                                                            name,
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    });
+                                                }),
+                                        )
+                                        .separator()
+                                        .item(
+                                            PopupMenuItem::new("Delete collection")
+                                                .icon(IconName::Trash)
+                                                .on_click(move |_, window, cx: &mut App| {
+                                                    let _ = w3.update(cx, |this, cx| {
+                                                        this.confirm_delete_collection(
+                                                            cid, window, cx,
+                                                        )
+                                                    });
+                                                }),
+                                        )
+                                    }),
+                            )
                         }),
                 )
                 .children(list.into_iter().map(|s| {
@@ -724,21 +917,38 @@ impl ReplayPage {
                         .items_center()
                         .cursor_pointer()
                         .border_l_2()
-                        .border_color(if active { c(theme::ACCENT) } else { gpui_kit::transparent_black() })
+                        .border_color(if active {
+                            c(theme::ACCENT)
+                        } else {
+                            gpui_kit::transparent_black()
+                        })
                         .when(active, |e| e.bg(ca(theme::ACCENT, 0.10)))
                         .hover(|e| e.bg(c(theme::BG_2)))
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                             // Double-click renames.
                             if ev.click_count() >= 2 {
-                                let name = this.sessions.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+                                let name = this
+                                    .sessions
+                                    .iter()
+                                    .find(|s| s.id == id)
+                                    .map(|s| s.name.clone())
+                                    .unwrap_or_default();
                                 this.start_rename(Rename::Session(id), name, window, cx);
                             } else {
                                 this.open(id, cx);
                             }
                         }))
-                        .child(ui::icon(IconName::Repeat, 13., if active { theme::ACCENT } else { theme::FG_DIM }))
+                        .child(ui::icon(
+                            IconName::Repeat,
+                            13.,
+                            if active { theme::ACCENT } else { theme::FG_DIM },
+                        ))
                         .child(if renaming {
-                            div().flex_1().min_w_0().child(Input::new(&self.rename_input).xsmall()).into_any_element()
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&self.rename_input).xsmall())
+                                .into_any_element()
                         } else {
                             div()
                                 .flex_1()
@@ -757,66 +967,86 @@ impl ReplayPage {
                                 .ghost()
                                 .xsmall()
                                 .tooltip("Rename, move or delete")
-                                .dropdown_menu(move |menu, _, _| session_menu(menu, m1.clone(), id, n1.clone(), col, &c1)),
+                                .dropdown_menu(move |menu, _, _| {
+                                    session_menu(menu, m1.clone(), id, n1.clone(), col, &c1)
+                                }),
                         )
-                        .context_menu(move |menu, _, _| session_menu(menu, m2.clone(), id, n2.clone(), col, &c2))
+                        .context_menu(move |menu, _, _| {
+                            session_menu(menu, m2.clone(), id, n2.clone(), col, &c2)
+                        })
                 }))
         }))
     }
 
     /// The open sessions as tabs above the workbench.
     fn tabs_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = self.tabs.iter().filter_map(|id| self.sessions.iter().find(|s| s.id == *id)).map(|s| {
-            let id = s.id;
-            let active = self.selected == Some(id);
-            v_flex()
-                .id(("rtab", id as usize))
-                .h_full()
-                .flex_shrink_0()
-                .max_w(px(220.))
-                .cursor_pointer()
-                .border_r_1()
-                .border_color(c(theme::LINE))
-                .when(active, |e| e.bg(c(theme::BG)))
-                .when(!active, |e| e.hover(|e| e.bg(c(theme::BG_2))))
-                // A tab whose close button was just pressed is no longer in `tabs`.
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.tabs.contains(&id) && this.selected != Some(id) {
-                        this.open(id, cx);
-                    }
-                }))
-                .child(div().h(px(2.)).w_full().bg(if active { c(theme::ACCENT) } else { gpui_kit::transparent_black() }))
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .pl_3()
-                        .pr_1()
-                        .gap_1()
-                        .items_center()
-                        .child(ui::icon(IconName::Repeat, 12., if active { theme::ACCENT } else { theme::FG_FAINT }))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .text_sm()
-                                .text_color(c(if active { theme::FG } else { theme::FG_DIM }))
-                                .child(s.name.clone()),
-                        )
-                        .child(
-                            Button::new(("rtab-x", id as usize))
-                                .icon(IconName::X)
-                                .ghost()
-                                .xsmall()
-                                .tooltip("Close tab")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.close_tab(id, cx);
-                                })),
-                        ),
-                )
-        });
+        let tabs = self
+            .tabs
+            .iter()
+            .filter_map(|id| self.sessions.iter().find(|s| s.id == *id))
+            .map(|s| {
+                let id = s.id;
+                let active = self.selected == Some(id);
+                v_flex()
+                    .id(("rtab", id as usize))
+                    .h_full()
+                    .flex_shrink_0()
+                    .max_w(px(220.))
+                    .cursor_pointer()
+                    .border_r_1()
+                    .border_color(c(theme::LINE))
+                    .when(active, |e| e.bg(c(theme::BG)))
+                    .when(!active, |e| e.hover(|e| e.bg(c(theme::BG_2))))
+                    // A tab whose close button was just pressed is no longer in `tabs`.
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.tabs.contains(&id) && this.selected != Some(id) {
+                            this.open(id, cx);
+                        }
+                    }))
+                    .child(div().h(px(2.)).w_full().bg(if active {
+                        c(theme::ACCENT)
+                    } else {
+                        gpui_kit::transparent_black()
+                    }))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .pl_3()
+                            .pr_1()
+                            .gap_1()
+                            .items_center()
+                            .child(ui::icon(
+                                IconName::Repeat,
+                                12.,
+                                if active {
+                                    theme::ACCENT
+                                } else {
+                                    theme::FG_FAINT
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_sm()
+                                    .text_color(c(if active { theme::FG } else { theme::FG_DIM }))
+                                    .child(s.name.clone()),
+                            )
+                            .child(
+                                Button::new(("rtab-x", id as usize))
+                                    .icon(IconName::X)
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip("Close tab")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.close_tab(id, cx);
+                                    })),
+                            ),
+                    )
+            });
         h_flex()
             .id("rtabs")
             .h(px(32.))
@@ -829,7 +1059,10 @@ impl ReplayPage {
     }
 
     fn attempts_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let pos = self.attempts.iter().position(|a| Some(a.id) == self.active_entry);
+        let pos = self
+            .attempts
+            .iter()
+            .position(|a| Some(a.id) == self.active_entry);
         let total = self.attempts.len();
         h_flex()
             .h(px(34.))
@@ -884,7 +1117,9 @@ impl ReplayPage {
                         } else if a.draft {
                             "draft".to_string()
                         } else {
-                            a.status.map(|s| s.to_string()).unwrap_or_else(|| "—".into())
+                            a.status
+                                .map(|s| s.to_string())
+                                .unwrap_or_else(|| "—".into())
                         };
                         h_flex()
                             .id(("att", i))
@@ -895,10 +1130,23 @@ impl ReplayPage {
                             .items_center()
                             .cursor_pointer()
                             .border_1()
-                            .border_color(if active { c(theme::ACCENT) } else { c(theme::LINE) })
-                            .bg(if active { ca(theme::ACCENT, 0.10) } else { c(theme::BG_2) })
+                            .border_color(if active {
+                                c(theme::ACCENT)
+                            } else {
+                                c(theme::LINE)
+                            })
+                            .bg(if active {
+                                ca(theme::ACCENT, 0.10)
+                            } else {
+                                c(theme::BG_2)
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| this.pick_attempt(id, cx)))
-                            .child(div().text_xs().text_color(c(theme::FG_FAINT)).child(format!("{}", i + 1)))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c(theme::FG_FAINT))
+                                    .child(format!("{}", i + 1)),
+                            )
                             .child(div().size(px(6.)).bg(col))
                             .child(div().text_xs().text_color(c(theme::FG_DIM)).child(label))
                     })),
@@ -907,11 +1155,20 @@ impl ReplayPage {
 
     fn workbench(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.selected.is_none() {
-            return ui::empty_state(IconName::Repeat, "No replay session", "Press New, or right-click a request in HTTP History and choose Send to Replay.").into_any_element();
+            return ui::empty_state(
+                IconName::Repeat,
+                "No replay session",
+                "Press New, or right-click a request in HTTP History and choose Send to Replay.",
+            )
+            .into_any_element();
         }
         let tls = self.tls;
         let sending = self.sending;
-        let current = self.attempts.iter().find(|a| Some(a.id) == self.active_entry).cloned();
+        let current = self
+            .attempts
+            .iter()
+            .find(|a| Some(a.id) == self.active_entry)
+            .cloned();
         let resp_meta = h_flex()
             .gap_2()
             .items_center()
@@ -945,10 +1202,15 @@ impl ReplayPage {
                 let mut menu = menu;
                 for name in &vars {
                     let (name, weak) = (name.clone(), weak.clone());
-                    menu = menu.item(PopupMenuItem::new(format!("{{{{{name}}}}}")).icon(IconName::Braces).on_click(move |_, window, cx: &mut App| {
-                        let name = name.clone();
-                        let _ = weak.update(cx, |this, cx| this.insert_variable(&name, window, cx));
-                    }));
+                    menu = menu.item(
+                        PopupMenuItem::new(format!("{{{{{name}}}}}"))
+                            .icon(IconName::Braces)
+                            .on_click(move |_, window, cx: &mut App| {
+                                let name = name.clone();
+                                let _ = weak
+                                    .update(cx, |this, cx| this.insert_variable(&name, window, cx));
+                            }),
+                    );
                 }
                 menu
             });
@@ -957,10 +1219,29 @@ impl ReplayPage {
             match &self.diff {
                 Some(state) => v_flex()
                     .size_full()
-                    .when_some(self.diff_note.clone(), |el, n| el.child(div().px_3().py_1().border_b_1().border_color(c(theme::LINE)).child(ui::caption(n))))
-                    .child(div().flex_1().min_h_0().child(Diff::new(state).line_number(true).split_ratio(0.5)))
+                    .when_some(self.diff_note.clone(), |el, n| {
+                        el.child(
+                            div()
+                                .px_3()
+                                .py_1()
+                                .border_b_1()
+                                .border_color(c(theme::LINE))
+                                .child(ui::caption(n)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .child(Diff::new(state).line_number(true).split_ratio(0.5)),
+                    )
                     .into_any_element(),
-                None => ui::empty_state(IconName::Diff, "Nothing to compare", self.diff_note.clone().unwrap_or_default()).into_any_element(),
+                None => ui::empty_state(
+                    IconName::Diff,
+                    "Nothing to compare",
+                    self.diff_note.clone().unwrap_or_default(),
+                )
+                .into_any_element(),
             }
         } else {
             self.resp.clone().into_any_element()
@@ -1048,49 +1329,107 @@ impl Render for ReplayPage {
                 ui::toolbar()
                     .child(ui::caption(format!("{} sessions", self.sessions.len())))
                     .child(div().flex_1())
-                    .child(Button::new("new-col").icon(IconName::FolderPlus).small().ghost().tooltip("New collection").on_click(cx.listener(|this, _, window, cx| this.new_collection(window, cx))))
-                    .child(Button::new("new").icon(IconName::Plus).label("New").small().tooltip("New Replay session").on_click(cx.listener(|this, _, _, cx| this.new_session(cx)))),
+                    .child(
+                        Button::new("new-col")
+                            .icon(IconName::FolderPlus)
+                            .small()
+                            .ghost()
+                            .tooltip("New collection")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.new_collection(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("new")
+                            .icon(IconName::Plus)
+                            .label("New")
+                            .small()
+                            .tooltip("New Replay session")
+                            .on_click(cx.listener(|this, _, _, cx| this.new_session(cx))),
+                    ),
             )
-            .child(div().id("rlist").flex_1().min_h_0().overflow_y_scroll().child(self.sessions_list(cx)));
+            .child(
+                div()
+                    .id("rlist")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.sessions_list(cx)),
+            );
         div()
             .key_context("Replay")
             .on_action(cx.listener(|this, _: &ReplaySend, _, cx| this.send(cx)))
             .size_full()
-            .child(ui::page_split("replay", 240., true, side, self.workbench(cx), cx))
+            .child(ui::page_split(
+                "replay",
+                240.,
+                true,
+                side,
+                self.workbench(cx),
+                cx,
+            ))
     }
 }
 
 /// The menu of a session row: rename, move to another collection, delete.
-fn session_menu(menu: PopupMenu, weak: WeakEntity<ReplayPage>, id: i64, name: String, collection: i64, cols: &[(i64, String)]) -> PopupMenu {
+fn session_menu(
+    menu: PopupMenu,
+    weak: WeakEntity<ReplayPage>,
+    id: i64,
+    name: String,
+    collection: i64,
+    cols: &[(i64, String)],
+) -> PopupMenu {
     let w = weak.clone();
-    let mut menu = menu.item(PopupMenuItem::new("Rename").icon(IconName::Pencil).on_click(move |_, window, cx: &mut App| {
-        let name = name.clone();
-        let _ = w.update(cx, |this, cx| this.start_rename(Rename::Session(id), name, window, cx));
-    }));
+    let mut menu = menu.item(
+        PopupMenuItem::new("Rename")
+            .icon(IconName::Pencil)
+            .on_click(move |_, window, cx: &mut App| {
+                let name = name.clone();
+                let _ = w.update(cx, |this, cx| {
+                    this.start_rename(Rename::Session(id), name, window, cx)
+                });
+            }),
+    );
     let others: Vec<&(i64, String)> = cols.iter().filter(|(c, _)| *c != collection).collect();
     if !others.is_empty() {
         menu = menu.separator().label("Move to collection");
         for (cid, cname) in others {
             let (cid, w) = (*cid, weak.clone());
-            menu = menu.item(PopupMenuItem::new(cname.clone()).icon(IconName::FolderInput).on_click(move |_, _, cx: &mut App| {
-                let _ = w.update(cx, |this, cx| this.move_session(id, cid, cx));
-            }));
+            menu = menu.item(
+                PopupMenuItem::new(cname.clone())
+                    .icon(IconName::FolderInput)
+                    .on_click(move |_, _, cx: &mut App| {
+                        let _ = w.update(cx, |this, cx| this.move_session(id, cid, cx));
+                    }),
+            );
         }
     }
     let w = weak;
-    menu.separator().item(PopupMenuItem::new("Delete session").icon(IconName::Trash).on_click(move |_, window, cx: &mut App| {
-        let _ = w.update(cx, |this, cx| this.confirm_delete_session(id, window, cx));
-    }))
+    menu.separator().item(
+        PopupMenuItem::new("Delete session")
+            .icon(IconName::Trash)
+            .on_click(move |_, window, cx: &mut App| {
+                let _ = w.update(cx, |this, cx| this.confirm_delete_session(id, window, cx));
+            }),
+    )
 }
 
 /// A unified diff of `a` → `b` for [`DiffFile::parse`], with added / removed line
 /// counts. Myers with a deadline, so two large responses cannot freeze the window
 /// (same approach as the Comparer).
 fn unified_diff(from: &str, to: &str, a: &str, b: &str) -> (String, usize, usize) {
-    let diff = similar::TextDiff::configure().algorithm(similar::Algorithm::Myers).timeout(std::time::Duration::from_millis(500)).diff_lines(a, b);
+    let diff = similar::TextDiff::configure()
+        .algorithm(similar::Algorithm::Myers)
+        .timeout(std::time::Duration::from_millis(500))
+        .diff_lines(a, b);
     let (n, m) = (a.lines().count(), b.lines().count());
     let (mut added, mut removed) = (0, 0);
-    let mut out = format!("--- {from}\n+++ {to}\n@@ -1,{} +1,{} @@\n", n.max(1), m.max(1));
+    let mut out = format!(
+        "--- {from}\n+++ {to}\n@@ -1,{} +1,{} @@\n",
+        n.max(1),
+        m.max(1)
+    );
     for change in diff.iter_all_changes() {
         let sign = match change.tag() {
             similar::ChangeTag::Delete => {

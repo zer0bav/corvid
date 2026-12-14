@@ -32,7 +32,12 @@ fn map(row: &SqliteRow) -> Result<HostedFileRow> {
 
 impl Project {
     /// Create or replace a hosted file by name; returns the stored row.
-    pub async fn upsert_hosted_file(&self, name: &str, content: &[u8], now: &str) -> Result<HostedFileRow> {
+    pub async fn upsert_hosted_file(
+        &self,
+        name: &str,
+        content: &[u8],
+        now: &str,
+    ) -> Result<HostedFileRow> {
         let mut tx = self.pool.begin().await?;
         let content_id = Self::insert_blob(&mut tx, content).await?;
         sqlx::query(
@@ -53,29 +58,40 @@ impl Project {
     }
 
     pub async fn hosted_files(&self) -> Result<Vec<HostedFileRow>> {
-        let rows = sqlx::query(AssertSqlSafe(format!("SELECT {COLS} FROM hosted_files ORDER BY name ASC")))
-            .fetch_all(&self.pool)
-            .await?;
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {COLS} FROM hosted_files ORDER BY name ASC"
+        )))
+        .fetch_all(&self.pool)
+        .await?;
         rows.iter().map(map).collect()
     }
 
     pub async fn hosted_file(&self, id: i64) -> Result<Option<HostedFileRow>> {
-        let row = sqlx::query(AssertSqlSafe(format!("SELECT {COLS} FROM hosted_files WHERE id = ?")))
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?;
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {COLS} FROM hosted_files WHERE id = ?"
+        )))
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
         row.as_ref().map(map).transpose()
     }
 
     pub async fn hosted_file_by_name(&self, name: &str) -> Result<Option<HostedFileRow>> {
-        let row = sqlx::query(AssertSqlSafe(format!("SELECT {COLS} FROM hosted_files WHERE name = ?")))
-            .bind(name)
-            .fetch_optional(&self.pool)
-            .await?;
+        let row = sqlx::query(AssertSqlSafe(format!(
+            "SELECT {COLS} FROM hosted_files WHERE name = ?"
+        )))
+        .bind(name)
+        .fetch_optional(&self.pool)
+        .await?;
         row.as_ref().map(map).transpose()
     }
 
-    pub async fn rename_hosted_file(&self, id: i64, name: &str, now: &str) -> Result<Option<HostedFileRow>> {
+    pub async fn rename_hosted_file(
+        &self,
+        id: i64,
+        name: &str,
+        now: &str,
+    ) -> Result<Option<HostedFileRow>> {
         let n = sqlx::query("UPDATE hosted_files SET name = ?, updated_at = ? WHERE id = ?")
             .bind(name)
             .bind(now)
@@ -91,7 +107,11 @@ impl Project {
 
     /// Delete a hosted file; returns true if a row was removed.
     pub async fn delete_hosted_file(&self, id: i64) -> Result<bool> {
-        let n = sqlx::query("DELETE FROM hosted_files WHERE id = ?").bind(id).execute(&self.pool).await?.rows_affected();
+        let n = sqlx::query("DELETE FROM hosted_files WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
         Ok(n > 0)
     }
 }

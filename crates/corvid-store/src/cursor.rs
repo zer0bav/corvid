@@ -11,7 +11,10 @@ pub struct Cursor {
 
 impl Cursor {
     pub fn from_id(id: i64) -> Self {
-        Cursor { id: id.to_string(), order_value: None }
+        Cursor {
+            id: id.to_string(),
+            order_value: None,
+        }
     }
 
     pub fn encode(&self) -> String {
@@ -34,7 +37,16 @@ mod tests {
 
     #[test]
     fn matches_upstream_shape() {
-        assert_eq!(Cursor::from_id(5).encode(), "eyJpZCI6IjUiLCJvcmRlcl92YWx1ZSI6bnVsbH0=");
-        assert_eq!(Cursor::decode("eyJpZCI6IjUxMzkiLCJvcmRlcl92YWx1ZSI6bnVsbH0=").unwrap().id().unwrap(), 5139);
+        assert_eq!(
+            Cursor::from_id(5).encode(),
+            "eyJpZCI6IjUiLCJvcmRlcl92YWx1ZSI6bnVsbH0="
+        );
+        assert_eq!(
+            Cursor::decode("eyJpZCI6IjUxMzkiLCJvcmRlcl92YWx1ZSI6bnVsbH0=")
+                .unwrap()
+                .id()
+                .unwrap(),
+            5139
+        );
     }
 }

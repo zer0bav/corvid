@@ -7,14 +7,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use corvid_core::http;
-use corvid_service::intel::{self, Anomaly, EndpointKey, EndpointPrediction, NextRequest, ParamPrediction, Sample, Snapshot, Tag};
+use corvid_service::intel::{
+    self, Anomaly, EndpointKey, EndpointPrediction, NextRequest, ParamPrediction, Sample, Snapshot,
+    Tag,
+};
 use corvid_service::model::Connection;
 use corvid_service::replay::RequestSource;
 use gpui_kit::assets::IconName;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::backend::BackendHandle;
@@ -40,7 +43,12 @@ enum Tab {
     Flow,
 }
 
-const TABS: [(Tab, &str); 4] = [(Tab::Predicted, "Predicted endpoints"), (Tab::Risky, "Risky requests"), (Tab::Anomalies, "Anomalies"), (Tab::Flow, "Flow")];
+const TABS: [(Tab, &str); 4] = [
+    (Tab::Predicted, "Predicted endpoints"),
+    (Tab::Risky, "Risky requests"),
+    (Tab::Anomalies, "Anomalies"),
+    (Tab::Flow, "Flow"),
+];
 
 /// Tag kinds that make a request "risky" (everything except these).
 const NOT_RISKY: [&str; 2] = ["static", "api"];
@@ -128,34 +136,63 @@ fn pct(score: f32) -> String {
 }
 
 fn mono(text: impl Into<SharedString>) -> Div {
-    div().font_family("monospace").text_sm().text_color(c(theme::FG)).child(text.into())
+    div()
+        .font_family("monospace")
+        .text_sm()
+        .text_color(c(theme::FG))
+        .child(text.into())
 }
 
 fn clip(text: impl Into<SharedString>) -> Div {
-    div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(text.into())
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .child(text.into())
 }
 
 /// Rewrite the request line of an observed request to another method and path.
 fn build_raw(sample: &Sample, method: &str, path: &str) -> Option<Vec<u8>> {
     let head = http::parse_head(&sample.request)?;
-    let version = if head.start[2].is_empty() { "HTTP/1.1" } else { head.start[2].as_str() };
+    let version = if head.start[2].is_empty() {
+        "HTTP/1.1"
+    } else {
+        head.start[2].as_str()
+    };
     let same = sample.method.eq_ignore_ascii_case(method);
     let mut headers = head.headers.clone();
     let body = if same {
         http::body(&sample.request).to_vec()
     } else {
-        headers.retain(|h| !h.name.eq_ignore_ascii_case("content-type") && !h.name.eq_ignore_ascii_case("content-length"));
-        if matches!(method.to_ascii_uppercase().as_str(), "POST" | "PUT" | "PATCH") {
-            headers.push(http::Header { name: "Content-Length".into(), value: "0".into() });
+        headers.retain(|h| {
+            !h.name.eq_ignore_ascii_case("content-type")
+                && !h.name.eq_ignore_ascii_case("content-length")
+        });
+        if matches!(
+            method.to_ascii_uppercase().as_str(),
+            "POST" | "PUT" | "PATCH"
+        ) {
+            headers.push(http::Header {
+                name: "Content-Length".into(),
+                value: "0".into(),
+            });
         }
         Vec::new()
     };
-    Some(http::build(&format!("{method} {path} {version}"), &headers, &body))
+    Some(http::build(
+        &format!("{method} {path} {version}"),
+        &headers,
+        &body,
+    ))
 }
 
 impl IntelPage {
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("HTTPQL filter, e.g. req.host.cont:\"api\" (Enter to rebuild)"));
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("HTTPQL filter, e.g. req.host.cont:\"api\" (Enter to rebuild)")
+        });
         cx.subscribe(&filter, |this, _, ev: &InputEvent, cx| {
             if let InputEvent::PressEnter { .. } = ev {
                 this.rebuild(cx);
@@ -185,8 +222,11 @@ impl IntelPage {
         let mut rx = self.backend.events();
         cx.spawn(async move |this, cx| {
             while let Ok(ev) = crate::app::recv(&mut rx).await {
-                if matches!(ev, corvid_proxy::Event::RequestCreated { .. } | corvid_proxy::Event::ResponseCreated { .. })
-                    && this.update(cx, |this, _| this.dirty = true).is_err()
+                if matches!(
+                    ev,
+                    corvid_proxy::Event::RequestCreated { .. }
+                        | corvid_proxy::Event::ResponseCreated { .. }
+                ) && this.update(cx, |this, _| this.dirty = true).is_err()
                 {
                     break;
                 }
@@ -217,7 +257,10 @@ impl IntelPage {
         self.built_filter = filter.clone();
         let svc = self.backend.service();
         let fut = self.backend.call(async move {
-            let snap = svc.intel(Some(&filter), None).await.map_err(|e| e.to_string())?;
+            let snap = svc
+                .intel(Some(&filter), None)
+                .await
+                .map_err(|e| e.to_string())?;
             Ok::<_, String>(derive(snap))
         });
         cx.spawn(async move |this, cx| {
@@ -251,12 +294,24 @@ impl IntelPage {
     }
 
     /// Connection details (port, TLS) of an observed request.
-    fn lookup_conn(&self, id: i64) -> impl std::future::Future<Output = Result<Connection, String>> + 'static {
+    fn lookup_conn(
+        &self,
+        id: i64,
+    ) -> impl std::future::Future<Output = Result<Connection, String>> + 'static {
         let svc = self.backend.service();
         let fut = self.backend.call(async move {
             let p = svc.project().await.map_err(|e| e.to_string())?;
-            let r = p.request(id).await.map_err(|e| e.to_string())?.ok_or_else(|| "The observed request no longer exists".to_string())?;
-            Ok::<_, String>(Connection { host: r.host, port: r.port as u16, is_tls: r.is_tls, sni: None })
+            let r = p
+                .request(id)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "The observed request no longer exists".to_string())?;
+            Ok::<_, String>(Connection {
+                host: r.host,
+                port: r.port as u16,
+                is_tls: r.is_tls,
+                sni: None,
+            })
         });
         async move { fut.await.and_then(|r| r) }
     }
@@ -264,24 +319,38 @@ impl IntelPage {
     /// The observed sample to base a predicted request on: same host, same method preferred.
     fn base_sample(&self, p: &EndpointPrediction) -> Option<Sample> {
         let view = self.view.as_ref()?;
-        let on_host = || view.snap.samples.iter().filter(|s| s.host == p.host && !s.request.is_empty());
-        on_host().find(|s| s.method.eq_ignore_ascii_case(&p.method)).or_else(|| on_host().next()).cloned()
+        let on_host = || {
+            view.snap
+                .samples
+                .iter()
+                .filter(|s| s.host == p.host && !s.request.is_empty())
+        };
+        on_host()
+            .find(|s| s.method.eq_ignore_ascii_case(&p.method))
+            .or_else(|| on_host().next())
+            .cloned()
     }
 
     fn open_in_replay(&mut self, p: EndpointPrediction, cx: &mut Context<Self>) {
         let Some(base) = self.base_sample(&p) else {
-            cx.emit(IntelEvent::Toast("No observed request on this host to base it on".into()));
+            cx.emit(IntelEvent::Toast(
+                "No observed request on this host to base it on".into(),
+            ));
             return;
         };
         let Some(raw) = build_raw(&base, &p.method, &p.path) else {
-            cx.emit(IntelEvent::Toast("Could not parse the observed request".into()));
+            cx.emit(IntelEvent::Toast(
+                "Could not parse the observed request".into(),
+            ));
             return;
         };
         let conn = self.lookup_conn(base.id);
         let svc = self.backend.service();
         let fut = self.backend.call(async move {
             let connection = conn.await?;
-            svc.create_replay_session(RequestSource::Raw { raw, connection }, None, None).await.map_err(|e| e.to_string())?;
+            svc.create_replay_session(RequestSource::Raw { raw, connection }, None, None)
+                .await
+                .map_err(|e| e.to_string())?;
             Ok::<_, String>(())
         });
         let label = format!("{} {} sent to Replay", p.method, p.path);
@@ -309,8 +378,18 @@ impl IntelPage {
             let _ = this.update(cx, |this, cx| match r {
                 Ok(conn) => {
                     let default = if conn.is_tls { 443 } else { 80 };
-                    let port = if conn.port == default { String::new() } else { format!(":{}", conn.port) };
-                    let url = format!("{}://{}{}{}", if conn.is_tls { "https" } else { "http" }, conn.host, port, p.path);
+                    let port = if conn.port == default {
+                        String::new()
+                    } else {
+                        format!(":{}", conn.port)
+                    };
+                    let url = format!(
+                        "{}://{}{}{}",
+                        if conn.is_tls { "https" } else { "http" },
+                        conn.host,
+                        port,
+                        p.path
+                    );
                     cx.write_to_clipboard(ClipboardItem::new_string(url));
                     cx.emit(IntelEvent::Toast("Copied the URL".into()));
                 }
@@ -330,8 +409,16 @@ impl IntelPage {
     // ---- rendering --------------------------------------------------------
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let total = self.view.as_ref().map(|v| v.snap.samples.len()).unwrap_or(0);
-        let hosts: Vec<(String, u32)> = self.view.as_ref().map(|v| v.hosts.iter().take(MAX_HOST_CHIPS).cloned().collect()).unwrap_or_default();
+        let total = self
+            .view
+            .as_ref()
+            .map(|v| v.snap.samples.len())
+            .unwrap_or(0);
+        let hosts: Vec<(String, u32)> = self
+            .view
+            .as_ref()
+            .map(|v| v.hosts.iter().take(MAX_HOST_CHIPS).cloned().collect())
+            .unwrap_or_default();
         let mut chips: Vec<AnyElement> = Vec::new();
         chips.push(
             ui::chip("host-all", "All", self.host.is_none())
@@ -358,7 +445,14 @@ impl IntelPage {
         ui::toolbar()
             .child(ui::icon(IconName::Radar, 14., theme::ACCENT))
             .child(ui::caption(format!("Learned from {total} requests")))
-            .child(h_flex().gap_1().items_center().min_w_0().overflow_hidden().children(chips))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .children(chips),
+            )
             .child(div().flex_1())
             .child(div().w(px(300.)).child(Input::new(&self.filter)))
             .child(
@@ -373,12 +467,21 @@ impl IntelPage {
     }
 
     fn stats(&self) -> impl IntoElement {
-        let (endpoints, predicted) = self.host_view().map(|h| (h.endpoint_count, h.predictions.len())).unwrap_or((0, 0));
+        let (endpoints, predicted) = self
+            .host_view()
+            .map(|h| (h.endpoint_count, h.predictions.len()))
+            .unwrap_or((0, 0));
         let host = self.host.clone();
         let (risky, anomalies) = match &self.view {
             Some(v) => (
-                v.risky.iter().filter(|r| host.as_ref().is_none_or(|h| &r.host == h)).count(),
-                v.anomalies.iter().filter(|a| host.as_ref().is_none_or(|h| &a.endpoint.host == h)).count(),
+                v.risky
+                    .iter()
+                    .filter(|r| host.as_ref().is_none_or(|h| &r.host == h))
+                    .count(),
+                v.anomalies
+                    .iter()
+                    .filter(|a| host.as_ref().is_none_or(|h| &a.endpoint.host == h))
+                    .count(),
             ),
             None => (0, 0),
         };
@@ -386,10 +489,34 @@ impl IntelPage {
             .gap_3()
             .p_3()
             .flex_shrink_0()
-            .child(ui::stat_card(IconName::Route, "Endpoints seen", endpoints.to_string(), "distinct method + path templates", theme::CYAN))
-            .child(ui::stat_card(IconName::Telescope, "Predicted endpoints", predicted.to_string(), "implied but never requested", theme::ACCENT))
-            .child(ui::stat_card(IconName::ShieldAlert, "Risky requests", risky.to_string(), "endpoints that fit a bug class", theme::ERR))
-            .child(ui::stat_card(IconName::Activity, "Anomalies", anomalies.to_string(), "unusual status, size or timing", theme::VIOLET))
+            .child(ui::stat_card(
+                IconName::Route,
+                "Endpoints seen",
+                endpoints.to_string(),
+                "distinct method + path templates",
+                theme::CYAN,
+            ))
+            .child(ui::stat_card(
+                IconName::Telescope,
+                "Predicted endpoints",
+                predicted.to_string(),
+                "implied but never requested",
+                theme::ACCENT,
+            ))
+            .child(ui::stat_card(
+                IconName::ShieldAlert,
+                "Risky requests",
+                risky.to_string(),
+                "endpoints that fit a bug class",
+                theme::ERR,
+            ))
+            .child(ui::stat_card(
+                IconName::Activity,
+                "Anomalies",
+                anomalies.to_string(),
+                "unusual status, size or timing",
+                theme::VIOLET,
+            ))
     }
 
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -405,13 +532,25 @@ impl IntelPage {
                     .into_any_element(),
             );
         }
-        h_flex().gap_1().px_3().pb_3().flex_shrink_0().children(tabs)
+        h_flex()
+            .gap_1()
+            .px_3()
+            .pb_3()
+            .flex_shrink_0()
+            .children(tabs)
     }
 
     fn predicted(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(hv) = self.host_view() else { return ui::empty("No predictions").into_any_element() };
+        let Some(hv) = self.host_view() else {
+            return ui::empty("No predictions").into_any_element();
+        };
         if hv.predictions.is_empty() {
-            return ui::empty_state(IconName::Telescope, "Nothing to predict yet", "Predictions appear once enough related endpoints have been seen.").into_any_element();
+            return ui::empty_state(
+                IconName::Telescope,
+                "Nothing to predict yet",
+                "Predictions appear once enough related endpoints have been seen.",
+            )
+            .into_any_element();
         }
         let mut rows: Vec<AnyElement> = Vec::new();
         for (i, p) in hv.predictions.iter().take(MAX_ROWS).enumerate() {
@@ -430,11 +569,29 @@ impl IntelPage {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(mono(p.template.clone()).overflow_hidden().text_ellipsis().whitespace_nowrap())
-                            .child(clip(p.path.clone()).text_xs().text_color(c(theme::FG_FAINT)))
-                            .child(clip(p.reason.clone()).text_xs().text_color(c(theme::FG_DIM))),
+                            .child(
+                                mono(p.template.clone())
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap(),
+                            )
+                            .child(
+                                clip(p.path.clone())
+                                    .text_xs()
+                                    .text_color(c(theme::FG_FAINT)),
+                            )
+                            .child(
+                                clip(p.reason.clone())
+                                    .text_xs()
+                                    .text_color(c(theme::FG_DIM)),
+                            ),
                     )
-                    .child(div().w(px(90.)).flex_shrink_0().child(ui::meter(p.score, theme::ACCENT)))
+                    .child(
+                        div()
+                            .w(px(90.))
+                            .flex_shrink_0()
+                            .child(ui::meter(p.score, theme::ACCENT)),
+                    )
                     .child(ui::tag(pct(p.score), c(theme::ACCENT)))
                     .child(
                         Button::new(("copy", i))
@@ -442,7 +599,9 @@ impl IntelPage {
                             .label("Copy URL")
                             .xsmall()
                             .ghost()
-                            .on_click(cx.listener(move |this, _, _, cx| this.copy_url(copy.clone(), cx))),
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.copy_url(copy.clone(), cx)),
+                            ),
                     )
                     .child(
                         Button::new(("replay", i))
@@ -450,20 +609,38 @@ impl IntelPage {
                             .label("Open in Replay")
                             .xsmall()
                             .primary()
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_in_replay(open.clone(), cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_in_replay(open.clone(), cx)
+                            })),
                     )
                     .into_any_element(),
             );
         }
-        div().id("pred-scroll").size_full().overflow_y_scroll().child(v_flex().children(rows)).into_any_element()
+        div()
+            .id("pred-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .child(v_flex().children(rows))
+            .into_any_element()
     }
 
     fn risky(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(view) = &self.view else { return ui::empty("No data").into_any_element() };
+        let Some(view) = &self.view else {
+            return ui::empty("No data").into_any_element();
+        };
         let host = self.host.clone();
-        let items: Vec<&RiskItem> = view.risky.iter().filter(|r| host.as_ref().is_none_or(|h| &r.host == h)).collect();
+        let items: Vec<&RiskItem> = view
+            .risky
+            .iter()
+            .filter(|r| host.as_ref().is_none_or(|h| &r.host == h))
+            .collect();
         if items.is_empty() {
-            return ui::empty_state(IconName::ShieldAlert, "No risky requests", "None of the learned requests matched a bug-class heuristic.").into_any_element();
+            return ui::empty_state(
+                IconName::ShieldAlert,
+                "No risky requests",
+                "None of the learned requests matched a bug-class heuristic.",
+            )
+            .into_any_element();
         }
         let mut counts: HashMap<&'static str, usize> = HashMap::new();
         for it in &items {
@@ -484,18 +661,36 @@ impl IntelPage {
         for (i, (kind, n)) in kinds.iter().enumerate() {
             let kind = *kind;
             kind_rows.push(
-                ui::list_row(("kind", i), IconName::ShieldAlert, kind_label(kind), Some(kind.into()), kind == selected)
-                    .child(ui::tag(n.to_string(), c(kind_color(kind))))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.risk_kind = Some(kind);
-                        cx.notify();
-                    }))
-                    .into_any_element(),
+                ui::list_row(
+                    ("kind", i),
+                    IconName::ShieldAlert,
+                    kind_label(kind),
+                    Some(kind.into()),
+                    kind == selected,
+                )
+                .child(ui::tag(n.to_string(), c(kind_color(kind))))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.risk_kind = Some(kind);
+                    cx.notify();
+                }))
+                .into_any_element(),
             );
         }
 
-        let mut matching: Vec<(&RiskItem, &Tag)> = items.iter().filter_map(|it| it.tags.iter().find(|t| t.kind == selected).map(|t| (*it, t))).collect();
-        matching.sort_by(|a, b| b.1.confidence.partial_cmp(&a.1.confidence).unwrap_or(std::cmp::Ordering::Equal));
+        let mut matching: Vec<(&RiskItem, &Tag)> = items
+            .iter()
+            .filter_map(|it| {
+                it.tags
+                    .iter()
+                    .find(|t| t.kind == selected)
+                    .map(|t| (*it, t))
+            })
+            .collect();
+        matching.sort_by(|a, b| {
+            b.1.confidence
+                .partial_cmp(&a.1.confidence)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         let total = matching.len();
         let mut rows: Vec<AnyElement> = Vec::new();
         for (i, (it, t)) in matching.into_iter().take(MAX_ROWS).enumerate() {
@@ -517,10 +712,20 @@ impl IntelPage {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(clip(format!("{}{}", it.host, it.path)).text_sm().text_color(c(theme::FG)))
-                            .child(clip(t.reason.clone()).text_xs().text_color(c(theme::FG_DIM))),
+                            .child(
+                                clip(format!("{}{}", it.host, it.path))
+                                    .text_sm()
+                                    .text_color(c(theme::FG)),
+                            )
+                            .child(
+                                clip(t.reason.clone())
+                                    .text_xs()
+                                    .text_color(c(theme::FG_DIM)),
+                            ),
                     )
-                    .when(it.similar > 0, |el| el.child(ui::caption(format!("+{} similar", it.similar))))
+                    .when(it.similar > 0, |el| {
+                        el.child(ui::caption(format!("+{} similar", it.similar)))
+                    })
                     .child(ui::tag(pct(t.confidence), c(kind_color(selected))))
                     .child(
                         Button::new(("analyze", i))
@@ -547,25 +752,53 @@ impl IntelPage {
                     .border_r_1()
                     .border_color(c(theme::LINE))
                     .child(ui::section("Bug classes"))
-                    .child(div().id("kinds").flex_1().min_h_0().overflow_y_scroll().child(v_flex().children(kind_rows))),
+                    .child(
+                        div()
+                            .id("kinds")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(v_flex().children(kind_rows)),
+                    ),
             )
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(ui::section_with(kind_label(selected), ui::caption(format!("{total} requests · click to open in Replay"))))
-                    .child(div().id("risk-scroll").flex_1().min_h_0().overflow_y_scroll().child(v_flex().children(rows))),
+                    .child(ui::section_with(
+                        kind_label(selected),
+                        ui::caption(format!("{total} requests · click to open in Replay")),
+                    ))
+                    .child(
+                        div()
+                            .id("risk-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(v_flex().children(rows)),
+                    ),
             )
             .into_any_element()
     }
 
     fn anomalies(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(view) = &self.view else { return ui::empty("No data").into_any_element() };
+        let Some(view) = &self.view else {
+            return ui::empty("No data").into_any_element();
+        };
         let host = self.host.clone();
-        let items: Vec<&Anomaly> = view.anomalies.iter().filter(|a| host.as_ref().is_none_or(|h| &a.endpoint.host == h)).collect();
+        let items: Vec<&Anomaly> = view
+            .anomalies
+            .iter()
+            .filter(|a| host.as_ref().is_none_or(|h| &a.endpoint.host == h))
+            .collect();
         if items.is_empty() {
-            return ui::empty_state(IconName::Activity, "No anomalies", "Responses look consistent with what the model has learned.").into_any_element();
+            return ui::empty_state(
+                IconName::Activity,
+                "No anomalies",
+                "Responses look consistent with what the model has learned.",
+            )
+            .into_any_element();
         }
         let mut rows: Vec<AnyElement> = Vec::new();
         for (i, a) in items.into_iter().take(MAX_ROWS).enumerate() {
@@ -582,27 +815,58 @@ impl IntelPage {
                     .border_color(c(theme::LINE_SOFT))
                     .hover(|e| e.bg(c(theme::BG_2)))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(IntelEvent::Replay(id))))
-                    .child(div().w(px(90.)).flex_shrink_0().child(ui::tag(a.kind.replace('_', " "), c(anomaly_color(a.kind)))))
+                    .child(
+                        div()
+                            .w(px(90.))
+                            .flex_shrink_0()
+                            .child(ui::tag(a.kind.replace('_', " "), c(anomaly_color(a.kind)))),
+                    )
                     .child(ui::method_badge(&a.endpoint.method))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(mono(format!("{}{}", a.endpoint.host, a.endpoint.template)).overflow_hidden().text_ellipsis().whitespace_nowrap())
-                            .child(clip(a.reason.clone()).text_xs().text_color(c(theme::FG_DIM))),
+                            .child(
+                                mono(format!("{}{}", a.endpoint.host, a.endpoint.template))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap(),
+                            )
+                            .child(
+                                clip(a.reason.clone())
+                                    .text_xs()
+                                    .text_color(c(theme::FG_DIM)),
+                            ),
                     )
-                    .child(div().w(px(70.)).flex_shrink_0().child(ui::meter(a.score, anomaly_color(a.kind))))
+                    .child(
+                        div()
+                            .w(px(70.))
+                            .flex_shrink_0()
+                            .child(ui::meter(a.score, anomaly_color(a.kind))),
+                    )
                     .child(ui::tag(pct(a.score), c(anomaly_color(a.kind))))
                     .into_any_element(),
             );
         }
-        div().id("anom-scroll").size_full().overflow_y_scroll().child(v_flex().children(rows)).into_any_element()
+        div()
+            .id("anom-scroll")
+            .size_full()
+            .overflow_y_scroll()
+            .child(v_flex().children(rows))
+            .into_any_element()
     }
 
     fn flow(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(hv) = self.host_view() else { return ui::empty("No data").into_any_element() };
+        let Some(hv) = self.host_view() else {
+            return ui::empty("No data").into_any_element();
+        };
         if hv.endpoints.is_empty() {
-            return ui::empty_state(IconName::Route, "No endpoints", "Capture some traffic first.").into_any_element();
+            return ui::empty_state(
+                IconName::Route,
+                "No endpoints",
+                "Capture some traffic first.",
+            )
+            .into_any_element();
         }
         let selected = self.flow.as_ref().map(|f| &f.key);
         let mut list: Vec<AnyElement> = Vec::new();
@@ -610,18 +874,33 @@ impl IntelPage {
             let k = key.clone();
             let active = selected == Some(key);
             list.push(
-                ui::list_row(("ep", i), IconName::Route, format!("{} {}", key.method, key.template), if self.host.is_none() { Some(key.host.clone().into()) } else { None }, active)
-                    .child(ui::tag(n.to_string(), c(theme::FG_DIM)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_endpoint(k.clone());
-                        cx.notify();
-                    }))
-                    .into_any_element(),
+                ui::list_row(
+                    ("ep", i),
+                    IconName::Route,
+                    format!("{} {}", key.method, key.template),
+                    if self.host.is_none() {
+                        Some(key.host.clone().into())
+                    } else {
+                        None
+                    },
+                    active,
+                )
+                .child(ui::tag(n.to_string(), c(theme::FG_DIM)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.select_endpoint(k.clone());
+                    cx.notify();
+                }))
+                .into_any_element(),
             );
         }
 
         let detail: AnyElement = match &self.flow {
-            None => ui::empty_state(IconName::Route, "Pick an endpoint", "See which requests usually follow it and which parameters it probably accepts.").into_any_element(),
+            None => ui::empty_state(
+                IconName::Route,
+                "Pick an endpoint",
+                "See which requests usually follow it and which parameters it probably accepts.",
+            )
+            .into_any_element(),
             Some(f) => {
                 let mut next_rows: Vec<AnyElement> = Vec::new();
                 for n in &f.next {
@@ -634,15 +913,45 @@ impl IntelPage {
                             .border_b_1()
                             .border_color(c(theme::LINE_SOFT))
                             .child(ui::method_badge(&n.endpoint.method))
-                            .child(mono(n.endpoint.template.clone()).flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap())
-                            .child(div().w(px(120.)).flex_shrink_0().child(ui::meter(n.probability, theme::CYAN)))
-                            .child(div().w(px(44.)).flex_shrink_0().text_right().text_sm().child(pct(n.probability)))
-                            .child(div().w(px(50.)).flex_shrink_0().text_right().child(ui::caption(format!("×{}", n.count))))
+                            .child(
+                                mono(n.endpoint.template.clone())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap(),
+                            )
+                            .child(
+                                div()
+                                    .w(px(120.))
+                                    .flex_shrink_0()
+                                    .child(ui::meter(n.probability, theme::CYAN)),
+                            )
+                            .child(
+                                div()
+                                    .w(px(44.))
+                                    .flex_shrink_0()
+                                    .text_right()
+                                    .text_sm()
+                                    .child(pct(n.probability)),
+                            )
+                            .child(
+                                div()
+                                    .w(px(50.))
+                                    .flex_shrink_0()
+                                    .text_right()
+                                    .child(ui::caption(format!("×{}", n.count))),
+                            )
                             .into_any_element(),
                     );
                 }
                 let next: AnyElement = if next_rows.is_empty() {
-                    div().p_4().text_sm().text_color(c(theme::FG_FAINT)).child("No follow-up requests observed.").into_any_element()
+                    div()
+                        .p_4()
+                        .text_sm()
+                        .text_color(c(theme::FG_FAINT))
+                        .child("No follow-up requests observed.")
+                        .into_any_element()
                 } else {
                     v_flex().children(next_rows).into_any_element()
                 };
@@ -655,13 +964,24 @@ impl IntelPage {
                             .py_2()
                             .border_b_1()
                             .border_color(c(theme::LINE_SOFT))
-                            .child(h_flex().gap_2().items_center().child(ui::tag(p.name.clone(), c(theme::ACCENT))).child(ui::caption(pct(p.score))))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(ui::tag(p.name.clone(), c(theme::ACCENT)))
+                                    .child(ui::caption(pct(p.score))),
+                            )
                             .child(ui::caption(p.reason.clone()))
                             .into_any_element(),
                     );
                 }
                 let params: AnyElement = if params.is_empty() {
-                    div().p_4().text_sm().text_color(c(theme::FG_FAINT)).child("No parameter suggestions.").into_any_element()
+                    div()
+                        .p_4()
+                        .text_sm()
+                        .text_color(c(theme::FG_FAINT))
+                        .child("No parameter suggestions.")
+                        .into_any_element()
                 } else {
                     v_flex().children(params).into_any_element()
                 };
@@ -673,9 +993,29 @@ impl IntelPage {
                         v_flex()
                             .gap_3()
                             .p_3()
-                            .child(h_flex().gap_2().items_center().child(ui::method_badge(&f.key.method)).child(mono(format!("{}{}", f.key.host, f.key.template))))
-                            .child(ui::panel(IconName::Route, "Likely next requests", ui::caption(format!("{}", f.next.len()))).child(next))
-                            .child(ui::panel(IconName::ScanSearch, "Predicted parameters", ui::caption(format!("{}", f.params.len()))).child(params)),
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(ui::method_badge(&f.key.method))
+                                    .child(mono(format!("{}{}", f.key.host, f.key.template))),
+                            )
+                            .child(
+                                ui::panel(
+                                    IconName::Route,
+                                    "Likely next requests",
+                                    ui::caption(format!("{}", f.next.len())),
+                                )
+                                .child(next),
+                            )
+                            .child(
+                                ui::panel(
+                                    IconName::ScanSearch,
+                                    "Predicted parameters",
+                                    ui::caption(format!("{}", f.params.len())),
+                                )
+                                .child(params),
+                            ),
                     )
                     .into_any_element()
             }
@@ -691,8 +1031,18 @@ impl IntelPage {
                     .h_full()
                     .border_r_1()
                     .border_color(c(theme::LINE))
-                    .child(ui::section_with("Observed endpoints", ui::caption("top 50")))
-                    .child(div().id("eps").flex_1().min_h_0().overflow_y_scroll().child(v_flex().children(list))),
+                    .child(ui::section_with(
+                        "Observed endpoints",
+                        ui::caption("top 50"),
+                    ))
+                    .child(
+                        div()
+                            .id("eps")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(v_flex().children(list)),
+                    ),
             )
             .child(div().flex_1().min_w_0().h_full().child(detail))
             .into_any_element()
@@ -704,24 +1054,50 @@ fn derive(snap: Snapshot) -> View {
     let hosts = snap.model.hosts();
     let mut by_host: HashMap<Option<String>, HostView> = HashMap::new();
     let mut keys: Vec<Option<String>> = vec![None];
-    keys.extend(hosts.iter().take(MAX_HOST_CHIPS).map(|(h, _)| Some(h.clone())));
+    keys.extend(
+        hosts
+            .iter()
+            .take(MAX_HOST_CHIPS)
+            .map(|(h, _)| Some(h.clone())),
+    );
     for key in keys {
         let all = snap.model.endpoints(key.as_deref());
-        let hv = HostView { endpoint_count: all.len(), endpoints: all.into_iter().take(50).collect(), predictions: snap.model.predict_endpoints(key.as_deref(), 100) };
+        let hv = HostView {
+            endpoint_count: all.len(),
+            endpoints: all.into_iter().take(50).collect(),
+            predictions: snap.model.predict_endpoints(key.as_deref(), 100),
+        };
         by_host.insert(key, hv);
     }
     let risky = snap.model.risky(&snap.samples, usize::MAX);
     let anomalies = snap.model.anomalies(&snap.samples, 300);
-    View { snap, hosts, by_host, risky, anomalies }
+    View {
+        snap,
+        hosts,
+        by_host,
+        risky,
+        anomalies,
+    }
 }
 
 impl Render for IntelPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let empty = self.view.as_ref().is_some_and(|v| v.snap.samples.is_empty());
+        let empty = self
+            .view
+            .as_ref()
+            .is_some_and(|v| v.snap.samples.is_empty());
         let body: AnyElement = if self.view.is_none() {
             ui::empty_state(
-                if self.loading { IconName::Loader } else { IconName::Radar },
-                if self.loading { "Learning from your traffic…" } else { "No model yet" },
+                if self.loading {
+                    IconName::Loader
+                } else {
+                    IconName::Radar
+                },
+                if self.loading {
+                    "Learning from your traffic…"
+                } else {
+                    "No model yet"
+                },
                 "",
             )
             .into_any_element()
@@ -729,7 +1105,11 @@ impl Render for IntelPage {
             ui::empty_state(
                 IconName::Radar,
                 "No traffic to learn from yet",
-                if self.built_filter.is_empty() { "Proxy some requests and the model builds itself." } else { "No request matches the filter." },
+                if self.built_filter.is_empty() {
+                    "Proxy some requests and the model builds itself."
+                } else {
+                    "No request matches the filter."
+                },
             )
             .into_any_element()
         } else {
@@ -743,7 +1123,17 @@ impl Render for IntelPage {
                 .size_full()
                 .child(self.stats())
                 .child(self.tabs(cx))
-                .child(div().flex_1().min_h_0().mx_3().mb_3().bg(c(theme::BG_1)).border_1().border_color(ca(theme::LINE, 1.0)).child(content))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .mx_3()
+                        .mb_3()
+                        .bg(c(theme::BG_1))
+                        .border_1()
+                        .border_color(ca(theme::LINE, 1.0))
+                        .child(content),
+                )
                 .into_any_element()
         };
         v_flex()

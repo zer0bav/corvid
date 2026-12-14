@@ -1,14 +1,14 @@
 //! Intercept: hold matching requests, responses and WebSocket messages for
 //! edit, forward or drop.
 
+use corvid_service::intercept::{Kind, Pending};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gpui_kit::assets::IconName;
-use corvid_service::intercept::{Kind, Pending};
 
 use crate::app::recv;
 use crate::backend::BackendHandle;
@@ -74,13 +74,22 @@ impl InterceptPage {
                 text.into_bytes()
             }
         };
-        let conn = corvid_service::Connection { host: p.target.host.clone(), port: p.target.port, is_tls: p.target.tls, sni: None };
+        let conn = corvid_service::Connection {
+            host: p.target.host.clone(),
+            port: p.target.port,
+            is_tls: p.target.tls,
+            sni: None,
+        };
         Some((raw, conn))
     }
 
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = ui::code_editor(window, cx, "http");
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Hold only requests matching HTTPQL, e.g. req.host.cont:\"api\" — Enter saves"));
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(
+                "Hold only requests matching HTTPQL, e.g. req.host.cont:\"api\" — Enter saves",
+            )
+        });
         let subs = vec![
             cx.subscribe(&filter, |this, state, ev: &InputEvent, cx| {
                 if let InputEvent::PressEnter { .. } = ev {
@@ -90,7 +99,10 @@ impl InterceptPage {
             }),
             // Ctrl/Cmd+Enter in the editor forwards the held message.
             cx.subscribe(&editor, |this, _, ev: &InputEvent, cx| {
-                if let InputEvent::PressEnter { secondary: true, .. } = ev {
+                if let InputEvent::PressEnter {
+                    secondary: true, ..
+                } = ev
+                {
                     this.forward(cx);
                 }
             }),
@@ -123,7 +135,16 @@ impl InterceptPage {
 
     fn reload_scopes(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.scopes().await.map(|v| v.into_iter().map(|s| (s.id, s.data.name)).collect::<Vec<_>>()).unwrap_or_default() });
+        let fut = self.backend.call(async move {
+            svc.scopes()
+                .await
+                .map(|v| {
+                    v.into_iter()
+                        .map(|s| (s.id, s.data.name))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        });
         cx.spawn(async move |this, cx| {
             if let Ok(list) = fut.await {
                 let _ = this.update(cx, |this, cx| {
@@ -146,7 +167,9 @@ impl InterceptPage {
         let fut = self.backend.call(async move {
             let mut o = svc.intercept_options().await.map_err(|e| e.to_string())?;
             o.scope_id = scope_id;
-            svc.set_intercept_options(o).await.map_err(|e| e.to_string())
+            svc.set_intercept_options(o)
+                .await
+                .map_err(|e| e.to_string())
         });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
@@ -166,7 +189,10 @@ impl InterceptPage {
             self.set_scope(None, cx);
             return;
         }
-        let pick = self.last_scope.filter(|id| self.scopes.iter().any(|(s, _)| s == id)).or_else(|| self.scopes.first().map(|(id, _)| *id));
+        let pick = self
+            .last_scope
+            .filter(|id| self.scopes.iter().any(|(s, _)| s == id))
+            .or_else(|| self.scopes.first().map(|(id, _)| *id));
         match pick {
             Some(id) => self.set_scope(Some(id), cx),
             None => {
@@ -178,8 +204,21 @@ impl InterceptPage {
 
     /// Ask the AI about the selected held response's request.
     fn analyze_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rid) = self.selected.and_then(|id| self.items.iter().find(|p| p.id == id)).filter(|p| p.kind == Kind::Response).and_then(|p| p.request_id) else { return };
-        window.dispatch_action(Box::new(ui::SendRequest { id: rid, dest: ui::SendDest::AnalyzeAi }), cx);
+        let Some(rid) = self
+            .selected
+            .and_then(|id| self.items.iter().find(|p| p.id == id))
+            .filter(|p| p.kind == Kind::Response)
+            .and_then(|p| p.request_id)
+        else {
+            return;
+        };
+        window.dispatch_action(
+            Box::new(ui::SendRequest {
+                id: rid,
+                dest: ui::SendDest::AnalyzeAi,
+            }),
+            cx,
+        );
     }
 
     fn refresh_queue(&mut self, cx: &mut Context<Self>) {
@@ -230,8 +269,11 @@ impl InterceptPage {
             while let Ok(ev) = recv(&mut rx).await {
                 let alive = this.update(cx, |this, cx| match ev {
                     corvid_service::ServiceEvent::InterceptQueueChanged => this.refresh_queue(cx),
-                    corvid_service::ServiceEvent::InterceptOptionsChanged => this.refresh_options(cx),
-                    corvid_service::ServiceEvent::ScopesChanged | corvid_service::ServiceEvent::ProjectChanged => this.reload_scopes(cx),
+                    corvid_service::ServiceEvent::InterceptOptionsChanged => {
+                        this.refresh_options(cx)
+                    }
+                    corvid_service::ServiceEvent::ScopesChanged
+                    | corvid_service::ServiceEvent::ProjectChanged => this.reload_scopes(cx),
                     _ => {}
                 });
                 if alive.is_err() {
@@ -252,7 +294,11 @@ impl InterceptPage {
 
     fn set_running(&mut self, running: bool, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.set_intercept_running(running).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.set_intercept_running(running)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let _ = fut.await;
             let _ = this.update(cx, |this, cx| this.refresh_options(cx));
@@ -269,7 +315,9 @@ impl InterceptPage {
                 Toggle::Responses => o.response_enabled = value,
                 Toggle::WebSockets => o.ws_enabled = value,
             }
-            svc.set_intercept_options(o).await.map_err(|e| e.to_string())
+            svc.set_intercept_options(o)
+                .await
+                .map_err(|e| e.to_string())
         });
         cx.spawn(async move |this, cx| {
             let _ = fut.await;
@@ -312,7 +360,8 @@ impl InterceptPage {
             }
         }
         let Some(text) = self.load.take() else { return };
-        self.editor.update(cx, |e, cx| e.set_value(text, window, cx));
+        self.editor
+            .update(cx, |e, cx| e.set_value(text, window, cx));
     }
 
     fn save_filter(&mut self, q: String, cx: &mut Context<Self>) {
@@ -320,7 +369,9 @@ impl InterceptPage {
         let fut = self.backend.call(async move {
             let mut o = svc.intercept_options().await.map_err(|e| e.to_string())?;
             o.request_filter = (!q.is_empty()).then_some(q);
-            svc.set_intercept_options(o).await.map_err(|e| e.to_string())
+            svc.set_intercept_options(o)
+                .await
+                .map_err(|e| e.to_string())
         });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
@@ -361,17 +412,34 @@ impl InterceptPage {
             let (kind, color, name) = match (p.kind, &p.ws) {
                 (Kind::Request, _) => ("REQ", theme::ACCENT, IconName::ArrowUpRight),
                 (Kind::Response, _) => ("RES", theme::REDIR, IconName::ArrowDownLeft),
-                (Kind::StreamWs, Some(w)) if w.direction == corvid_proxy::ws::Direction::ServerToClient => ("WS", theme::OK, IconName::ArrowDown),
+                (Kind::StreamWs, Some(w))
+                    if w.direction == corvid_proxy::ws::Direction::ServerToClient =>
+                {
+                    ("WS", theme::OK, IconName::ArrowDown)
+                }
                 (Kind::StreamWs, _) => ("WS", theme::OK, IconName::ArrowUp),
             };
             let head = corvid_core::http::parse_head(&p.raw);
             let (method, line) = match p.kind {
                 Kind::StreamWs => {
-                    let text = String::from_utf8_lossy(&p.raw[..p.raw.len().min(120)]).replace(['\r', '\n'], " ");
+                    let text = String::from_utf8_lossy(&p.raw[..p.raw.len().min(120)])
+                        .replace(['\r', '\n'], " ");
                     (None, text)
                 }
-                Kind::Request => (head.as_ref().map(|h| h.method().to_string()), head.as_ref().map(|h| h.target().to_string()).unwrap_or_default()),
-                Kind::Response => (None, String::from_utf8_lossy(p.raw.split(|b| *b == b'\n').next().unwrap_or_default()).trim().to_string()),
+                Kind::Request => (
+                    head.as_ref().map(|h| h.method().to_string()),
+                    head.as_ref()
+                        .map(|h| h.target().to_string())
+                        .unwrap_or_default(),
+                ),
+                Kind::Response => (
+                    None,
+                    String::from_utf8_lossy(
+                        p.raw.split(|b| *b == b'\n').next().unwrap_or_default(),
+                    )
+                    .trim()
+                    .to_string(),
+                ),
             };
             let age = (now - p.created_at).num_seconds().max(0);
             h_flex()
@@ -389,7 +457,11 @@ impl InterceptPage {
                     window.focus(&this.focus, cx);
                     this.select(id, cx);
                 }))
-                .child(div().w(px(3.)).h_full().bg(if active { c(theme::ACCENT) } else { c(color) }))
+                .child(div().w(px(3.)).h_full().bg(if active {
+                    c(theme::ACCENT)
+                } else {
+                    c(color)
+                }))
                 .child(ui::icon(name, 13., color))
                 .child(
                     v_flex()
@@ -403,17 +475,33 @@ impl InterceptPage {
                                     Some(m) => ui::method_badge(&m).w_auto().into_any_element(),
                                     None => ui::tag(kind, c(color)).into_any_element(),
                                 })
-                                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_sm().child(line)),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_sm()
+                                        .child(line),
+                                ),
                         )
                         .child(ui::caption(p.target.authority())),
                 )
-                .child(ui::caption(if age < 60 { format!("{age}s") } else { format!("{}m", age / 60) }))
+                .child(ui::caption(if age < 60 {
+                    format!("{age}s")
+                } else {
+                    format!("{}m", age / 60)
+                }))
         });
         v_flex().children(rows)
     }
 
     fn panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(p) = self.selected.and_then(|id| self.items.iter().find(|p| p.id == id)) else {
+        let Some(p) = self
+            .selected
+            .and_then(|id| self.items.iter().find(|p| p.id == id))
+        else {
             return (if self.running {
                 ui::empty_state(IconName::Hourglass, "Waiting for a matching message…", "Requests that match the intercept filter stop here until you forward or drop them.")
             } else {
@@ -428,13 +516,22 @@ impl InterceptPage {
         };
         let is_request = p.kind == Kind::Request;
         // AI analysis needs a recorded request: only held responses carry one.
-        let analyze_id = if p.kind == Kind::Response { p.request_id } else { None };
+        let analyze_id = if p.kind == Kind::Response {
+            p.request_id
+        } else {
+            None
+        };
         v_flex()
             .size_full()
             .child(
                 ui::toolbar()
                     .child(ui::icon(IconName::Hand, 14., theme::ACCENT))
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(kind))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(kind),
+                    )
                     .child(ui::caption(p.target.authority()))
                     .child(div().flex_1())
                     .when(analyze_id.is_some(), |el| {
@@ -444,8 +541,12 @@ impl InterceptPage {
                                 .label("Analyze with AI")
                                 .small()
                                 .ghost()
-                                .tooltip("Explain this response and its request with the AI assistant")
-                                .on_click(cx.listener(|this, _, window, cx| this.analyze_selected(window, cx))),
+                                .tooltip(
+                                    "Explain this response and its request with the AI assistant",
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.analyze_selected(window, cx)
+                                })),
                         )
                     })
                     .when(is_request, |el| {
@@ -455,14 +556,37 @@ impl InterceptPage {
                                 .label("Replay")
                                 .small()
                                 .ghost()
-                                .tooltip("Copy the request (with edits) to a new Replay session  (R)")
-                                .on_click(cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(crate::app::SendSelectedToReplay), cx))),
+                                .tooltip(
+                                    "Copy the request (with edits) to a new Replay session  (R)",
+                                )
+                                .on_click(cx.listener(|_, _, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(crate::app::SendSelectedToReplay),
+                                        cx,
+                                    )
+                                })),
                         )
                         .child(ui::kbd("R"))
                     })
-                    .child(Button::new("drop").icon(IconName::Ban).label("Drop").small().ghost().tooltip("Drop the message  (D)").on_click(cx.listener(|this, _, _, cx| this.drop_one(cx))))
+                    .child(
+                        Button::new("drop")
+                            .icon(IconName::Ban)
+                            .label("Drop")
+                            .small()
+                            .ghost()
+                            .tooltip("Drop the message  (D)")
+                            .on_click(cx.listener(|this, _, _, cx| this.drop_one(cx))),
+                    )
                     .child(ui::kbd("D"))
-                    .child(Button::new("fwd").icon(IconName::Send).label("Forward").small().primary().tooltip("Forward the message  (F, or Ctrl ↵ in the editor)").on_click(cx.listener(|this, _, _, cx| this.forward(cx))))
+                    .child(
+                        Button::new("fwd")
+                            .icon(IconName::Send)
+                            .label("Forward")
+                            .small()
+                            .primary()
+                            .tooltip("Forward the message  (F, or Ctrl ↵ in the editor)")
+                            .on_click(cx.listener(|this, _, _, cx| this.forward(cx))),
+                    )
                     .child(ui::kbd("F")),
             )
             .child(ui::editor(&self.editor, false))
@@ -479,12 +603,17 @@ impl Render for InterceptPage {
         let ws_on = self.ws_enabled;
         let n = self.items.len();
         let scope_on = self.scope_id.is_some();
-        let scope_name = self.scope_id.and_then(|id| self.scopes.iter().find(|(s, _)| *s == id)).map(|(_, n)| n.clone());
+        let scope_name = self
+            .scope_id
+            .and_then(|id| self.scopes.iter().find(|(s, _)| *s == id))
+            .map(|(_, n)| n.clone());
         let weak = cx.entity().downgrade();
         let scopes = self.scopes.clone();
         let current_scope = self.scope_id;
         let scope_picker = Button::new("scope-pick")
-            .label(SharedString::from(scope_name.unwrap_or_else(|| "Pick scope".into())))
+            .label(SharedString::from(
+                scope_name.unwrap_or_else(|| "Pick scope".into()),
+            ))
             .icon(IconName::ChevronDown)
             .small()
             .ghost()
@@ -496,9 +625,13 @@ impl Render for InterceptPage {
                 let mut menu = menu;
                 for (id, name) in &scopes {
                     let (id, weak) = (*id, weak.clone());
-                    menu = menu.item(PopupMenuItem::new(name.clone()).checked(current_scope == Some(id)).on_click(move |_, _, cx: &mut App| {
-                        let _ = weak.update(cx, |this, cx| this.set_scope(Some(id), cx));
-                    }));
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(current_scope == Some(id))
+                            .on_click(move |_, _, cx: &mut App| {
+                                let _ = weak.update(cx, |this, cx| this.set_scope(Some(id), cx));
+                            }),
+                    );
                 }
                 menu
             });

@@ -50,7 +50,10 @@ impl Global for Store {}
 
 impl UiState {
     pub fn load(dir: &Path) -> UiState {
-        std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        std::fs::read(dir.join(FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
@@ -64,12 +67,18 @@ impl UiState {
 /// Load the saved state from `dir` and install it. Call once at start-up.
 pub fn init(dir: PathBuf, cx: &mut App) {
     let state = UiState::load(&dir);
-    cx.set_global(Store { state, path: Some(dir), generation: 0 });
+    cx.set_global(Store {
+        state,
+        path: Some(dir),
+        generation: 0,
+    });
 }
 
 /// The current UI state (defaults when [`init`] was not called, e.g. in tests).
 pub fn get(cx: &App) -> UiState {
-    cx.try_global::<Store>().map(|s| s.state.clone()).unwrap_or_default()
+    cx.try_global::<Store>()
+        .map(|s| s.state.clone())
+        .unwrap_or_default()
 }
 
 /// Read one value without cloning the whole state.
@@ -83,7 +92,11 @@ pub fn read<R>(cx: &App, f: impl FnOnce(&UiState) -> R) -> R {
 /// Change the state and schedule a save. No-op writes do not touch the disk.
 pub fn update(cx: &mut App, f: impl FnOnce(&mut UiState)) {
     if !cx.has_global::<Store>() {
-        cx.set_global(Store { state: UiState::default(), path: None, generation: 0 });
+        cx.set_global(Store {
+            state: UiState::default(),
+            path: None,
+            generation: 0,
+        });
     }
     let store = cx.global_mut::<Store>();
     let before = store.state.clone();
@@ -112,7 +125,9 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut UiState)) {
 
 /// The saved side width for split `id`, or `default`.
 pub fn split(cx: &App, id: &str, default: f32) -> f32 {
-    read(cx, |s| s.splits.get(id).copied()).filter(|w| w.is_finite() && *w >= 80.).unwrap_or(default)
+    read(cx, |s| s.splits.get(id).copied())
+        .filter(|w| w.is_finite() && *w >= 80.)
+        .unwrap_or(default)
 }
 
 #[cfg(test)]
@@ -122,9 +137,17 @@ mod tests {
     #[test]
     fn round_trips_through_disk() {
         let dir = std::env::temp_dir().join(format!("corvid-ui-state-{}", std::process::id()));
-        let mut s = UiState { last_page: Some("Replay".into()), sidebar_collapsed: true, history_filter: "req.method.eq:\"POST\"".into(), ..Default::default() };
+        let mut s = UiState {
+            last_page: Some("Replay".into()),
+            sidebar_collapsed: true,
+            history_filter: "req.method.eq:\"POST\"".into(),
+            ..Default::default()
+        };
         s.splits.insert("replay".into(), 300.);
-        s.history_columns.push(ColumnLayout { key: "host".into(), width: 220. });
+        s.history_columns.push(ColumnLayout {
+            key: "host".into(),
+            width: 220.,
+        });
         s.mode = Mode::Light;
         s.accent = Accent::Blue;
         s.save(&dir).unwrap();
@@ -134,7 +157,8 @@ mod tests {
 
     #[test]
     fn missing_or_partial_file_gives_defaults() {
-        let dir = std::env::temp_dir().join(format!("corvid-ui-state-missing-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("corvid-ui-state-missing-{}", std::process::id()));
         assert_eq!(UiState::load(&dir), UiState::default());
         let partial: UiState = serde_json::from_str(r#"{"sidebar_collapsed":true}"#).unwrap();
         assert!(partial.sidebar_collapsed);

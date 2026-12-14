@@ -10,7 +10,10 @@ use corvid_core::{http, Alteration, NewRequest, NewResponse, Source};
 use corvid_proxy::{Event, Target, Upstream};
 use corvid_store::Stored;
 
-use crate::{now_ms, Connection, Error, ReplayCollection, ReplayDraft, ReplayEntry, ReplaySession, ReplaySettings, Result, Service, ServiceEvent};
+use crate::{
+    now_ms, Connection, Error, ReplayCollection, ReplayDraft, ReplayEntry, ReplaySession,
+    ReplaySettings, Result, Service, ServiceEvent,
+};
 
 /// Outcome of sending one request.
 #[derive(Debug, Clone, Default)]
@@ -53,21 +56,40 @@ impl Tasks {
     pub fn start(&self, kind: TaskKind, label: String, subject: i64) -> TaskInfo {
         let mut g = self.inner.lock().expect("tasks lock");
         g.0 += 1;
-        let t = TaskInfo { id: g.0, kind, label, created_at: Utc::now(), subject };
+        let t = TaskInfo {
+            id: g.0,
+            kind,
+            label,
+            created_at: Utc::now(),
+            subject,
+        };
         g.1.push((t.clone(), None));
         t
     }
     pub fn attach(&self, id: i64, h: tokio::task::AbortHandle) {
-        if let Some(e) = self.inner.lock().expect("tasks lock").1.iter_mut().find(|(t, _)| t.id == id) {
+        if let Some(e) = self
+            .inner
+            .lock()
+            .expect("tasks lock")
+            .1
+            .iter_mut()
+            .find(|(t, _)| t.id == id)
+        {
             e.1 = Some(h);
         }
     }
     pub fn finish(&self, id: i64) {
-        self.inner.lock().expect("tasks lock").1.retain(|(t, _)| t.id != id);
+        self.inner
+            .lock()
+            .expect("tasks lock")
+            .1
+            .retain(|(t, _)| t.id != id);
     }
     pub fn cancel(&self, id: i64) -> bool {
         let mut g = self.inner.lock().expect("tasks lock");
-        let Some(pos) = g.1.iter().position(|(t, _)| t.id == id) else { return false };
+        let Some(pos) = g.1.iter().position(|(t, _)| t.id == id) else {
+            return false;
+        };
         let (_, h) = g.1.remove(pos);
         if let Some(h) = h {
             h.abort();
@@ -75,7 +97,13 @@ impl Tasks {
         true
     }
     pub fn list(&self) -> Vec<TaskInfo> {
-        self.inner.lock().expect("tasks lock").1.iter().map(|(t, _)| t.clone()).collect()
+        self.inner
+            .lock()
+            .expect("tasks lock")
+            .1
+            .iter()
+            .map(|(t, _)| t.clone())
+            .collect()
     }
 }
 
@@ -83,21 +111,35 @@ impl Tasks {
 #[derive(Debug, Clone)]
 pub enum RequestSource {
     History(i64),
-    Raw { raw: Vec<u8>, connection: Connection },
+    Raw {
+        raw: Vec<u8>,
+        connection: Connection,
+    },
     Empty,
 }
 
 pub fn default_request(host: &str) -> Vec<u8> {
-    format!("GET / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: corvid\r\nAccept: */*\r\n\r\n").into_bytes()
+    format!("GET / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: corvid\r\nAccept: */*\r\n\r\n")
+        .into_bytes()
 }
 
 impl Service {
     /// Send a raw request to a connection target, store it with `source`, and
     /// return what happened. Applies tamper rules for that source and
     /// substitutes `{{variables}}`.
-    pub async fn send_raw(&self, conn: &Connection, raw: Vec<u8>, source: Source, settings: &ReplaySettings) -> Result<Sent> {
+    pub async fn send_raw(
+        &self,
+        conn: &Connection,
+        raw: Vec<u8>,
+        source: Source,
+        settings: &ReplaySettings,
+    ) -> Result<Sent> {
         let project = self.project().await?;
-        let target = Target { host: conn.host.clone(), port: conn.port, tls: conn.is_tls };
+        let target = Target {
+            host: conn.host.clone(),
+            port: conn.port,
+            tls: conn.is_tls,
+        };
         let mut raw = self.substitute(&raw).await?;
         if settings.update_content_length {
             raw = http::fix_content_length(&raw);
@@ -111,7 +153,8 @@ impl Service {
             raw = t;
             alteration = Alteration::Tamper;
         }
-        let head = http::parse_head(&raw).ok_or_else(|| Error::Invalid("the request has no request line".into()))?;
+        let head = http::parse_head(&raw)
+            .ok_or_else(|| Error::Invalid("the request has no request line".into()))?;
         let method = head.method().to_string();
         let (path, query) = corvid_core::split_target(head.target());
         let request_id = project
@@ -128,27 +171,51 @@ impl Service {
                 created_at: Utc::now(),
             })
             .await?;
-        let _ = self.proxy.events().send(Event::RequestCreated { project_id: project.id.clone(), request_id });
+        let _ = self.proxy.events().send(Event::RequestCreated {
+            project_id: project.id.clone(),
+            request_id,
+        });
 
         let mut up = Upstream::with_route(target.clone(), self.proxy.upstream_proxy());
         up.sni = conn.sni.clone();
         let started = Instant::now();
         let res = up.send(&method, &raw).await;
         let roundtrip_ms = started.elapsed().as_millis() as i64;
-        let mut sent = Sent { request_id: Some(request_id), raw, roundtrip_ms, ..Default::default() };
+        let mut sent = Sent {
+            request_id: Some(request_id),
+            raw,
+            roundtrip_ms,
+            ..Default::default()
+        };
         match res {
             Ok(resp) => {
                 let mut body = resp.raw.to_vec();
                 let mut alt = Alteration::None;
-                if let Some(t) = Self::apply_tamper(&snap, source, &target, &sent.raw, Some(&body)) {
+                if let Some(t) = Self::apply_tamper(&snap, source, &target, &sent.raw, Some(&body))
+                {
                     body = t;
                     alt = Alteration::Tamper;
                 }
-                let status = http::parse_head(&body).map(|h| h.status()).unwrap_or(resp.status);
+                let status = http::parse_head(&body)
+                    .map(|h| h.status())
+                    .unwrap_or(resp.status);
                 let response_id = project
-                    .insert_response(request_id, &NewResponse { status_code: status, raw: body.clone(), roundtrip_ms, alteration: alt, created_at: Utc::now() })
+                    .insert_response(
+                        request_id,
+                        &NewResponse {
+                            status_code: status,
+                            raw: body.clone(),
+                            roundtrip_ms,
+                            alteration: alt,
+                            created_at: Utc::now(),
+                        },
+                    )
                     .await?;
-                let _ = self.proxy.events().send(Event::ResponseCreated { project_id: project.id.clone(), request_id, response_id });
+                let _ = self.proxy.events().send(Event::ResponseCreated {
+                    project_id: project.id.clone(),
+                    request_id,
+                    response_id,
+                });
                 sent.response_id = Some(response_id);
                 sent.status = Some(status);
                 sent.response = Some(body);
@@ -164,26 +231,50 @@ impl Service {
         let p = self.project().await?;
         let mut c = p.docs::<ReplayCollection>().await?;
         if c.is_empty() {
-            c.push(p.insert_doc(&ReplayCollection { name: "Default".into() }).await?);
+            c.push(
+                p.insert_doc(&ReplayCollection {
+                    name: "Default".into(),
+                })
+                .await?,
+            );
         }
         Ok(c)
     }
 
     pub async fn create_replay_collection(&self, name: &str) -> Result<Stored<ReplayCollection>> {
-        let c = self.project().await?.insert_doc(&ReplayCollection { name: name.into() }).await?;
+        let c = self
+            .project()
+            .await?
+            .insert_doc(&ReplayCollection { name: name.into() })
+            .await?;
         self.emit(ServiceEvent::ReplayChanged);
         Ok(c)
     }
 
-    pub async fn rename_replay_collection(&self, id: i64, name: &str) -> Result<Stored<ReplayCollection>> {
-        let c = self.project().await?.update_doc(id, &ReplayCollection { name: name.into() }).await.map_err(|_| Error::UnknownId(id.to_string()))?;
+    pub async fn rename_replay_collection(
+        &self,
+        id: i64,
+        name: &str,
+    ) -> Result<Stored<ReplayCollection>> {
+        let c = self
+            .project()
+            .await?
+            .update_doc(id, &ReplayCollection { name: name.into() })
+            .await
+            .map_err(|_| Error::UnknownId(id.to_string()))?;
         self.emit(ServiceEvent::ReplayChanged);
         Ok(c)
     }
 
     pub async fn delete_replay_collection(&self, id: i64) -> Result<bool> {
         let p = self.project().await?;
-        let ids: Vec<i64> = p.docs::<ReplaySession>().await?.into_iter().filter(|s| s.collection_id == id).map(|s| s.id).collect();
+        let ids: Vec<i64> = p
+            .docs::<ReplaySession>()
+            .await?
+            .into_iter()
+            .filter(|s| s.collection_id == id)
+            .map(|s| s.id)
+            .collect();
         self.delete_replay_sessions(&ids).await?;
         let ok = p.delete_doc::<ReplayCollection>(id).await?;
         self.emit(ServiceEvent::ReplayChanged);
@@ -200,7 +291,12 @@ impl Service {
         Ok(self.project().await?.doc(id).await?)
     }
 
-    pub async fn create_replay_session(&self, source: RequestSource, collection_id: Option<i64>, settings: Option<ReplaySettings>) -> Result<Stored<ReplaySession>> {
+    pub async fn create_replay_session(
+        &self,
+        source: RequestSource,
+        collection_id: Option<i64>,
+        settings: Option<ReplaySettings>,
+    ) -> Result<Stored<ReplaySession>> {
         let p = self.project().await?;
         let cols = self.replay_collections().await?;
         let collection_id = match collection_id {
@@ -210,16 +306,44 @@ impl Service {
         };
         let (raw, connection, request_id) = match source {
             RequestSource::History(id) => {
-                let r = p.request(id).await?.ok_or_else(|| Error::UnknownId(id.to_string()))?;
+                let r = p
+                    .request(id)
+                    .await?
+                    .ok_or_else(|| Error::UnknownId(id.to_string()))?;
                 let raw = p.raw(r.raw_id).await?;
-                (raw, Connection { host: r.host, port: r.port as u16, is_tls: r.is_tls, sni: None }, Some(id))
+                (
+                    raw,
+                    Connection {
+                        host: r.host,
+                        port: r.port as u16,
+                        is_tls: r.is_tls,
+                        sni: None,
+                    },
+                    Some(id),
+                )
             }
             RequestSource::Raw { raw, connection } => (raw, connection, None),
-            RequestSource::Empty => (default_request("example.com"), Connection { host: "example.com".into(), port: 443, is_tls: true, sni: None }, None),
+            RequestSource::Empty => (
+                default_request("example.com"),
+                Connection {
+                    host: "example.com".into(),
+                    port: 443,
+                    is_tls: true,
+                    sni: None,
+                },
+                None,
+            ),
         };
         let n = p.docs::<ReplaySession>().await?.len() + 1;
         let name = session_name(&raw, n);
-        let mut session = p.insert_doc(&ReplaySession { name, collection_id, active_entry: None, settings: settings.unwrap_or_default() }).await?;
+        let mut session = p
+            .insert_doc(&ReplaySession {
+                name,
+                collection_id,
+                active_entry: None,
+                settings: settings.unwrap_or_default(),
+            })
+            .await?;
         let entry = p
             .insert_doc(&ReplayEntry {
                 session_id: session.id,
@@ -237,30 +361,54 @@ impl Service {
         Ok(session)
     }
 
-    pub async fn rename_replay_session(&self, id: i64, name: &str) -> Result<Stored<ReplaySession>> {
+    pub async fn rename_replay_session(
+        &self,
+        id: i64,
+        name: &str,
+    ) -> Result<Stored<ReplaySession>> {
         let p = self.project().await?;
-        let mut s = p.doc::<ReplaySession>(id).await?.ok_or_else(|| Error::UnknownId(id.to_string()))?.data;
+        let mut s = p
+            .doc::<ReplaySession>(id)
+            .await?
+            .ok_or_else(|| Error::UnknownId(id.to_string()))?
+            .data;
         s.name = name.into();
         let out = p.update_doc(id, &s).await?;
         self.emit(ServiceEvent::ReplayChanged);
         Ok(out)
     }
 
-    pub async fn update_replay_settings(&self, id: i64, settings: ReplaySettings) -> Result<Stored<ReplaySession>> {
+    pub async fn update_replay_settings(
+        &self,
+        id: i64,
+        settings: ReplaySettings,
+    ) -> Result<Stored<ReplaySession>> {
         let p = self.project().await?;
-        let mut s = p.doc::<ReplaySession>(id).await?.ok_or_else(|| Error::UnknownId(id.to_string()))?.data;
+        let mut s = p
+            .doc::<ReplaySession>(id)
+            .await?
+            .ok_or_else(|| Error::UnknownId(id.to_string()))?
+            .data;
         s.settings = settings;
         let out = p.update_doc(id, &s).await?;
         self.emit(ServiceEvent::ReplayChanged);
         Ok(out)
     }
 
-    pub async fn move_replay_session(&self, id: i64, collection_id: i64) -> Result<Stored<ReplaySession>> {
+    pub async fn move_replay_session(
+        &self,
+        id: i64,
+        collection_id: i64,
+    ) -> Result<Stored<ReplaySession>> {
         let p = self.project().await?;
         if p.doc::<ReplayCollection>(collection_id).await?.is_none() {
             return Err(Error::UnknownId(collection_id.to_string()));
         }
-        let mut s = p.doc::<ReplaySession>(id).await?.ok_or_else(|| Error::UnknownId(id.to_string()))?.data;
+        let mut s = p
+            .doc::<ReplaySession>(id)
+            .await?
+            .ok_or_else(|| Error::UnknownId(id.to_string()))?
+            .data;
         s.collection_id = collection_id;
         let out = p.update_doc(id, &s).await?;
         self.emit(ServiceEvent::ReplayChanged);
@@ -287,7 +435,14 @@ impl Service {
 
     /// Entries of a session, oldest first.
     pub async fn replay_entries(&self, session_id: i64) -> Result<Vec<Stored<ReplayEntry>>> {
-        Ok(self.project().await?.docs::<ReplayEntry>().await?.into_iter().filter(|e| e.session_id == session_id).collect())
+        Ok(self
+            .project()
+            .await?
+            .docs::<ReplayEntry>()
+            .await?
+            .into_iter()
+            .filter(|e| e.session_id == session_id)
+            .collect())
     }
 
     pub async fn replay_entry(&self, id: i64) -> Result<Option<Stored<ReplayEntry>>> {
@@ -296,16 +451,29 @@ impl Service {
 
     pub async fn set_active_replay_entry(&self, session_id: i64, entry_id: i64) -> Result<()> {
         let p = self.project().await?;
-        let mut s = p.doc::<ReplaySession>(session_id).await?.ok_or_else(|| Error::UnknownId(session_id.to_string()))?.data;
+        let mut s = p
+            .doc::<ReplaySession>(session_id)
+            .await?
+            .ok_or_else(|| Error::UnknownId(session_id.to_string()))?
+            .data;
         s.active_entry = Some(entry_id);
         p.update_doc(session_id, &s).await?;
         self.emit(ServiceEvent::ReplayChanged);
         Ok(())
     }
 
-    pub async fn update_replay_draft(&self, entry_id: i64, raw: Vec<u8>, connection: Connection) -> Result<Stored<ReplayEntry>> {
+    pub async fn update_replay_draft(
+        &self,
+        entry_id: i64,
+        raw: Vec<u8>,
+        connection: Connection,
+    ) -> Result<Stored<ReplayEntry>> {
         let p = self.project().await?;
-        let mut e = p.doc::<ReplayEntry>(entry_id).await?.ok_or_else(|| Error::UnknownId(entry_id.to_string()))?.data;
+        let mut e = p
+            .doc::<ReplayEntry>(entry_id)
+            .await?
+            .ok_or_else(|| Error::UnknownId(entry_id.to_string()))?
+            .data;
         e.draft = Some(ReplayDraft { raw, connection });
         Ok(p.update_doc(entry_id, &e).await?)
     }
@@ -313,7 +481,10 @@ impl Service {
     /// Send the session's active draft; the result becomes a new active entry.
     pub async fn send_replay(&self, session_id: i64) -> Result<Stored<ReplayEntry>> {
         let p = self.project().await?;
-        let session = p.doc::<ReplaySession>(session_id).await?.ok_or_else(|| Error::UnknownId(session_id.to_string()))?;
+        let session = p
+            .doc::<ReplaySession>(session_id)
+            .await?
+            .ok_or_else(|| Error::UnknownId(session_id.to_string()))?;
         let active = match session.active_entry {
             Some(id) => p.doc::<ReplayEntry>(id).await?,
             None => None,
@@ -323,11 +494,23 @@ impl Service {
                 let (r, c) = e.current();
                 (r.to_vec(), c.clone())
             }
-            None => (default_request("example.com"), Connection { host: "example.com".into(), port: 443, is_tls: true, sni: None }),
+            None => (
+                default_request("example.com"),
+                Connection {
+                    host: "example.com".into(),
+                    port: 443,
+                    is_tls: true,
+                    sni: None,
+                },
+            ),
         };
-        let task = self.tasks.start(TaskKind::Replay, session.name.clone(), session_id);
+        let task = self
+            .tasks
+            .start(TaskKind::Replay, session.name.clone(), session_id);
         self.emit(ServiceEvent::TasksChanged);
-        let sent = self.send_raw(&connection, raw.clone(), Source::Replay, &session.settings).await;
+        let sent = self
+            .send_raw(&connection, raw.clone(), Source::Replay, &session.settings)
+            .await;
         self.tasks.finish(task.id);
         self.emit(ServiceEvent::TasksChanged);
         let sent = sent?;
@@ -350,7 +533,10 @@ impl Service {
         let mut s = session.data;
         s.active_entry = Some(entry.id);
         p.update_doc(session_id, &s).await?;
-        self.emit(ServiceEvent::ReplayEntryCreated { session_id, entry_id: entry.id });
+        self.emit(ServiceEvent::ReplayEntryCreated {
+            session_id,
+            entry_id: entry.id,
+        });
         self.emit(ServiceEvent::ReplayChanged);
         Ok(entry)
     }
@@ -361,7 +547,11 @@ fn session_name(raw: &[u8], n: usize) -> String {
     match http::parse_head(raw) {
         Some(h) => {
             let path = h.target().split('?').next().unwrap_or("/");
-            format!("{} {}", h.method(), path.chars().take(40).collect::<String>())
+            format!(
+                "{} {}",
+                h.method(),
+                path.chars().take(40).collect::<String>()
+            )
         }
         None => format!("Session {n}"),
     }

@@ -63,7 +63,10 @@ impl SseParser {
     fn line(&mut self, line: &str, out: &mut Vec<SseEvent>) {
         if line.is_empty() {
             if self.has_data {
-                out.push(SseEvent { event: std::mem::take(&mut self.event), data: std::mem::take(&mut self.data) });
+                out.push(SseEvent {
+                    event: std::mem::take(&mut self.event),
+                    data: std::mem::take(&mut self.data),
+                });
             }
             self.event.clear();
             self.has_data = false;
@@ -114,15 +117,22 @@ impl ChunkedDecoder {
         loop {
             match self.state {
                 ChunkState::Size => {
-                    let Some(nl) = self.buf.iter().position(|&b| b == b'\n') else { break };
+                    let Some(nl) = self.buf.iter().position(|&b| b == b'\n') else {
+                        break;
+                    };
                     let line: Vec<u8> = self.buf.drain(..=nl).collect();
                     let text = String::from_utf8_lossy(&line);
                     let size_str = text.trim().split(';').next().unwrap_or("").trim();
                     if size_str.is_empty() {
                         continue; // tolerate stray blank lines
                     }
-                    let size = usize::from_str_radix(size_str, 16).map_err(|_| Error::Upstream(format!("bad chunk size {size_str:?}")))?;
-                    self.state = if size == 0 { ChunkState::Trailer } else { ChunkState::Data(size) };
+                    let size = usize::from_str_radix(size_str, 16)
+                        .map_err(|_| Error::Upstream(format!("bad chunk size {size_str:?}")))?;
+                    self.state = if size == 0 {
+                        ChunkState::Trailer
+                    } else {
+                        ChunkState::Data(size)
+                    };
                 }
                 ChunkState::Data(left) => {
                     if self.buf.is_empty() {
@@ -130,7 +140,11 @@ impl ChunkedDecoder {
                     }
                     let n = left.min(self.buf.len());
                     out.extend(self.buf.drain(..n));
-                    self.state = if n == left { ChunkState::DataEnd } else { ChunkState::Data(left - n) };
+                    self.state = if n == left {
+                        ChunkState::DataEnd
+                    } else {
+                        ChunkState::Data(left - n)
+                    };
                 }
                 ChunkState::DataEnd => {
                     if self.buf.starts_with(b"\r\n") {
@@ -143,7 +157,9 @@ impl ChunkedDecoder {
                     self.state = ChunkState::Size;
                 }
                 ChunkState::Trailer => {
-                    let Some(nl) = self.buf.iter().position(|&b| b == b'\n') else { break };
+                    let Some(nl) = self.buf.iter().position(|&b| b == b'\n') else {
+                        break;
+                    };
                     let line: Vec<u8> = self.buf.drain(..=nl).collect();
                     if line.iter().all(|b| b.is_ascii_whitespace()) {
                         self.state = ChunkState::Done;
@@ -172,7 +188,10 @@ pub struct StreamState {
 
 impl StreamState {
     pub fn new(anthropic: bool) -> Self {
-        StreamState { anthropic, ..Default::default() }
+        StreamState {
+            anthropic,
+            ..Default::default()
+        }
     }
 
     /// Handle one SSE event; returns the text delta it carries, if any.
@@ -188,15 +207,25 @@ impl StreamState {
             return None;
         }
         let delta = if self.anthropic {
-            let kind = v.get("type").and_then(Value::as_str).unwrap_or(ev.event.as_str());
+            let kind = v
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or(ev.event.as_str());
             match kind {
                 "message_start" => {
                     let u = Usage::parse(v.get("message").unwrap_or(&Value::Null));
                     self.usage.prompt_tokens = u.prompt_tokens;
-                    self.usage.completion_tokens = self.usage.completion_tokens.max(u.completion_tokens);
+                    self.usage.completion_tokens =
+                        self.usage.completion_tokens.max(u.completion_tokens);
                     None
                 }
-                "content_block_delta" => v.pointer("/delta/text").and_then(Value::as_str).filter(|_| v.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta")).map(str::to_string),
+                "content_block_delta" => v
+                    .pointer("/delta/text")
+                    .and_then(Value::as_str)
+                    .filter(|_| {
+                        v.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta")
+                    })
+                    .map(str::to_string),
                 "message_delta" => {
                     if let Some(n) = v.pointer("/usage/output_tokens").and_then(Value::as_i64) {
                         self.usage.completion_tokens = n;
@@ -217,7 +246,9 @@ impl StreamState {
             if !u.is_empty() {
                 self.usage = u;
             }
-            v.pointer("/choices/0/delta/content").and_then(Value::as_str).map(str::to_string)
+            v.pointer("/choices/0/delta/content")
+                .and_then(Value::as_str)
+                .map(str::to_string)
         };
         let delta = delta.filter(|d| !d.is_empty())?;
         self.text.push_str(&delta);
@@ -233,7 +264,10 @@ struct Head {
 
 impl Head {
     fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -244,14 +278,24 @@ async fn read_head<R: AsyncRead + Unpin>(io: &mut R, buf: &mut Vec<u8>) -> Resul
             let text = String::from_utf8_lossy(&buf[..end]).into_owned();
             buf.drain(..end + 4);
             let mut lines = text.split("\r\n");
-            let status = lines.next().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse().ok()).ok_or_else(|| Error::Upstream("bad status line from AI endpoint".into()))?;
-            let headers = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())).collect();
+            let status = lines
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| Error::Upstream("bad status line from AI endpoint".into()))?;
+            let headers = lines
+                .filter_map(|l| l.split_once(':'))
+                .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+                .collect();
             return Ok(Head { status, headers });
         }
         if buf.len() > 256 * 1024 {
             return Err(Error::Upstream("response head too large".into()));
         }
-        let n = io.read(&mut tmp).await.map_err(|e| Error::Upstream(format!("reading AI response: {e}")))?;
+        let n = io
+            .read(&mut tmp)
+            .await
+            .map_err(|e| Error::Upstream(format!("reading AI response: {e}")))?;
         if n == 0 {
             return Err(Error::Upstream("AI endpoint closed the connection".into()));
         }
@@ -267,8 +311,16 @@ enum Body {
 }
 
 /// Read the body incrementally, calling `on_bytes` with decoded bytes. Stops early when it returns false.
-async fn read_body<R: AsyncRead + Unpin>(io: &mut R, head: &Head, mut pending: Vec<u8>, mut on_bytes: impl FnMut(&[u8]) -> bool) -> Result<()> {
-    let mut body = if head.header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
+async fn read_body<R: AsyncRead + Unpin>(
+    io: &mut R,
+    head: &Head,
+    mut pending: Vec<u8>,
+    mut on_bytes: impl FnMut(&[u8]) -> bool,
+) -> Result<()> {
+    let mut body = if head
+        .header("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+    {
         Body::Chunked(ChunkedDecoder::default())
     } else if let Some(n) = head.header("content-length").and_then(|v| v.parse().ok()) {
         Body::Length(n)
@@ -301,11 +353,18 @@ async fn read_body<R: AsyncRead + Unpin>(io: &mut R, head: &Head, mut pending: V
         if let Body::Length(0) = body {
             return Ok(());
         }
-        let n = io.read(&mut tmp).await.map_err(|e| Error::Upstream(format!("reading AI stream: {e}")))?;
+        let n = io
+            .read(&mut tmp)
+            .await
+            .map_err(|e| Error::Upstream(format!("reading AI stream: {e}")))?;
         if n == 0 {
             return match body {
-                Body::Chunked(d) if !d.is_done() => Err(Error::Upstream("AI stream ended mid-chunk".into())),
-                Body::Length(left) if left > 0 => Err(Error::Upstream("AI stream ended early".into())),
+                Body::Chunked(d) if !d.is_done() => {
+                    Err(Error::Upstream("AI stream ended mid-chunk".into()))
+                }
+                Body::Length(left) if left > 0 => {
+                    Err(Error::Upstream("AI stream ended early".into()))
+                }
                 _ => Ok(()),
             };
         }
@@ -314,7 +373,10 @@ async fn read_body<R: AsyncRead + Unpin>(io: &mut R, head: &Head, mut pending: V
 }
 
 /// The streaming request body for the configured provider.
-pub(crate) fn stream_request(cfg: &AiConfig, msgs: &[AiMessage]) -> (String, Value, Vec<(String, String)>) {
+pub(crate) fn stream_request(
+    cfg: &AiConfig,
+    msgs: &[AiMessage],
+) -> (String, Value, Vec<(String, String)>) {
     if cfg.is_anthropic() {
         let (path, mut body, headers) = ai::anthropic_request(cfg, msgs);
         body["stream"] = json!(true);
@@ -340,7 +402,16 @@ pub(crate) async fn run_stream(
     let mut attempt = 0u32;
     let (mut io, head, rest) = loop {
         let r = async {
-            let (mut io, _) = ai::open_request("POST", &cfg.base_url, &path, &headers, Some(&bytes), "text/event-stream", route).await?;
+            let (mut io, _) = ai::open_request(
+                "POST",
+                &cfg.base_url,
+                &path,
+                &headers,
+                Some(&bytes),
+                "text/event-stream",
+                route,
+            )
+            .await?;
             let mut buf = Vec::new();
             let head = read_head(&mut io, &mut buf).await?;
             Ok::<_, Error>((io, head, buf))
@@ -350,18 +421,33 @@ pub(crate) async fn run_stream(
             Ok((io, head, buf)) if (200..300).contains(&head.status) => break (io, head, buf),
             Ok((mut io, head, buf)) => {
                 let mut err_body = Vec::new();
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(10), read_body(&mut io, &head, buf, |b| {
-                    err_body.extend_from_slice(b);
-                    err_body.len() < 64 * 1024
-                }))
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(10),
+                    read_body(&mut io, &head, buf, |b| {
+                        err_body.extend_from_slice(b);
+                        err_body.len() < 64 * 1024
+                    }),
+                )
                 .await;
                 let retryable = head.status == 429 || head.status >= 500;
                 if !retryable || attempt >= cfg.max_retries {
                     let msg = serde_json::from_slice::<Value>(&err_body)
                         .ok()
-                        .and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(str::to_string))
-                        .unwrap_or_else(|| String::from_utf8_lossy(&err_body).chars().take(500).collect());
-                    return Err(Error::Upstream(format!("AI endpoint returned HTTP {}: {msg}", head.status)));
+                        .and_then(|v| {
+                            v.pointer("/error/message")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_else(|| {
+                            String::from_utf8_lossy(&err_body)
+                                .chars()
+                                .take(500)
+                                .collect()
+                        });
+                    return Err(Error::Upstream(format!(
+                        "AI endpoint returned HTTP {}: {msg}",
+                        head.status
+                    )));
                 }
                 head.header("retry-after").map(str::to_string)
             }
@@ -376,7 +462,9 @@ pub(crate) async fn run_stream(
     };
 
     // A server that ignored `stream: true` answers with plain JSON.
-    let is_json = head.header("content-type").is_some_and(|c| c.contains("json"));
+    let is_json = head
+        .header("content-type")
+        .is_some_and(|c| c.contains("json"));
     if is_json {
         let mut all = Vec::new();
         read_body(&mut io, &head, rest, |b| {
@@ -384,7 +472,8 @@ pub(crate) async fn run_stream(
             true
         })
         .await?;
-        let v: Value = serde_json::from_slice(&all).map_err(|e| Error::Upstream(format!("AI returned invalid JSON: {e}")))?;
+        let v: Value = serde_json::from_slice(&all)
+            .map_err(|e| Error::Upstream(format!("AI returned invalid JSON: {e}")))?;
         let text = ai::extract_reply(cfg, &v)?;
         let _ = tx.send(AiStreamEvent::Delta(text.clone()));
         return Ok((text, Usage::parse(&v)));
@@ -421,7 +510,10 @@ pub(crate) async fn run_stream(
 impl Service {
     /// Stream a chat reply. The receiver yields [`AiStreamEvent::Delta`]s and ends with
     /// `Done` or `Error`. Dropping the receiver cancels the request.
-    pub async fn ai_chat_stream(&self, messages: Vec<AiMessage>) -> Result<mpsc::UnboundedReceiver<AiStreamEvent>> {
+    pub async fn ai_chat_stream(
+        &self,
+        messages: Vec<AiMessage>,
+    ) -> Result<mpsc::UnboundedReceiver<AiStreamEvent>> {
         let cfg = self.ai_config().await?;
         Self::ai_ready(&cfg)?;
         let msgs = ai::prepare_messages(&cfg, messages);
@@ -430,12 +522,21 @@ impl Service {
         let (tx, rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             let fut = run_stream(&cfg, route.as_deref(), &msgs, &tx);
-            let r = tokio::time::timeout(std::time::Duration::from_secs(600), fut).await.unwrap_or_else(|_| Err(Error::Upstream("AI stream timed out".into())));
+            let r = tokio::time::timeout(std::time::Duration::from_secs(600), fut)
+                .await
+                .unwrap_or_else(|_| Err(Error::Upstream("AI stream timed out".into())));
             match r {
                 Ok((text, usage)) => {
                     if !usage.is_empty() {
                         if let Some(p) = workspace.current().await {
-                            let _ = p.add_ai_usage(&cfg.provider, &cfg.model, usage.prompt_tokens, usage.completion_tokens).await;
+                            let _ = p
+                                .add_ai_usage(
+                                    &cfg.provider,
+                                    &cfg.model,
+                                    usage.prompt_tokens,
+                                    usage.completion_tokens,
+                                )
+                                .await;
                         }
                     }
                     let _ = tx.send(AiStreamEvent::Done { text, usage });
@@ -489,7 +590,13 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
             let deltas: Vec<String> = evs.iter().filter_map(|e| st.on_event(e)).collect();
             assert_eq!(deltas, vec!["Hel", "lo é"]);
             assert!(st.done);
-            assert_eq!(st.usage, Usage { prompt_tokens: 11, completion_tokens: 2 });
+            assert_eq!(
+                st.usage,
+                Usage {
+                    prompt_tokens: 11,
+                    completion_tokens: 2
+                }
+            );
 
             let evs = feed_split(ANTHROPIC.as_bytes(), step);
             assert_eq!(evs[0].event, "message_start");
@@ -498,7 +605,13 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
             assert_eq!(deltas, vec!["Hi", " there"]);
             assert_eq!(st.text, "Hi there");
             assert!(st.done);
-            assert_eq!(st.usage, Usage { prompt_tokens: 25, completion_tokens: 15 });
+            assert_eq!(
+                st.usage,
+                Usage {
+                    prompt_tokens: 25,
+                    completion_tokens: 15
+                }
+            );
         }
     }
 
@@ -520,7 +633,11 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
             for c in wire.chunks(step) {
                 out.extend(d.push(c).unwrap());
             }
-            assert_eq!(String::from_utf8(out).unwrap(), "Wikipedia in \r\n\r\nchunks.", "step {step}");
+            assert_eq!(
+                String::from_utf8(out).unwrap(),
+                "Wikipedia in \r\n\r\nchunks.",
+                "step {step}"
+            );
             assert!(d.is_done());
         }
         assert!(ChunkedDecoder::default().push(b"zz\r\n").is_err());
@@ -539,18 +656,30 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
                 got.extend_from_slice(&buf[..n]);
                 if let Some(i) = got.windows(4).position(|w| w == b"\r\n\r\n") {
                     let head = String::from_utf8_lossy(&got[..i]).to_ascii_lowercase();
-                    let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| {
+                            l.strip_prefix("content-length:")
+                                .map(|v| v.trim().parse().unwrap())
+                        })
+                        .unwrap_or(0);
                     if got.len() >= i + 4 + len {
                         assert!(String::from_utf8_lossy(&got[i + 4..]).contains("\"stream\":true"));
                         break;
                     }
                 }
             }
-            let te = if chunked { "Transfer-Encoding: chunked\r\n" } else { "" };
+            let te = if chunked {
+                "Transfer-Encoding: chunked\r\n"
+            } else {
+                ""
+            };
             sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n{te}Connection: close\r\n\r\n").as_bytes()).await.unwrap();
             for piece in body.as_bytes().chunks(9) {
                 if chunked {
-                    sock.write_all(format!("{:x}\r\n", piece.len()).as_bytes()).await.unwrap();
+                    sock.write_all(format!("{:x}\r\n", piece.len()).as_bytes())
+                        .await
+                        .unwrap();
                     sock.write_all(piece).await.unwrap();
                     sock.write_all(b"\r\n").await.unwrap();
                 } else {
@@ -568,11 +697,22 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
 
     #[tokio::test]
     async fn streams_over_the_wire() {
-        for (provider, body, chunked, want) in [("openai", OPENAI, true, "Hello é"), ("anthropic", ANTHROPIC, true, "Hi there"), ("ollama", OPENAI, false, "Hello é")] {
+        for (provider, body, chunked, want) in [
+            ("openai", OPENAI, true, "Hello é"),
+            ("anthropic", ANTHROPIC, true, "Hi there"),
+            ("ollama", OPENAI, false, "Hello é"),
+        ] {
             let port = sse_server(body, chunked).await;
-            let cfg = AiConfig { enabled: true, provider: provider.into(), base_url: format!("http://127.0.0.1:{port}"), ..Default::default() };
+            let cfg = AiConfig {
+                enabled: true,
+                provider: provider.into(),
+                base_url: format!("http://127.0.0.1:{port}"),
+                ..Default::default()
+            };
             let (tx, mut rx) = mpsc::unbounded_channel();
-            let (text, usage) = run_stream(&cfg, None, &[AiMessage::user("hi")], &tx).await.unwrap();
+            let (text, usage) = run_stream(&cfg, None, &[AiMessage::user("hi")], &tx)
+                .await
+                .unwrap();
             drop(tx);
             assert_eq!(text, want, "{provider}");
             assert!(!usage.is_empty());

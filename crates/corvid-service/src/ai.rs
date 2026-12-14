@@ -97,10 +97,15 @@ impl AiConfig {
     }
     /// Whether secrets are redacted from what the model sees.
     pub fn redacts(&self) -> bool {
-        self.redact_secrets.unwrap_or_else(|| !is_loopback_url(&self.base_url))
+        self.redact_secrets
+            .unwrap_or_else(|| !is_loopback_url(&self.base_url))
     }
     pub fn budget(&self) -> usize {
-        if self.context_budget == 0 { ai_context::DEFAULT_BUDGET } else { self.context_budget as usize }
+        if self.context_budget == 0 {
+            ai_context::DEFAULT_BUDGET
+        } else {
+            self.context_budget as usize
+        }
     }
     /// An API key is required for remote non-Ollama endpoints.
     pub fn needs_key(&self) -> bool {
@@ -108,42 +113,65 @@ impl AiConfig {
     }
     /// Prepare untrusted text for the model: redact (if configured) and fence it.
     pub fn untrusted(&self, id: &str, content: &str) -> String {
-        if self.redacts() { fence(id, &ai_context::redact_secrets(content)) } else { fence(id, content) }
+        if self.redacts() {
+            fence(id, &ai_context::redact_secrets(content))
+        } else {
+            fence(id, content)
+        }
     }
     /// The configured system prompt plus the fixed safety rules.
     pub fn system_with_rules(&self) -> String {
         let base = self.system_prompt.trim();
-        if base.is_empty() { SAFETY_RULES.to_string() } else { format!("{base}\n\n{SAFETY_RULES}") }
+        if base.is_empty() {
+            SAFETY_RULES.to_string()
+        } else {
+            format!("{base}\n\n{SAFETY_RULES}")
+        }
     }
 }
 
 /// A provider preset: `(provider, base_url, default model)`.
 pub const PRESETS: &[(&str, &str, &str)] = &[
     ("openai", "https://api.openai.com", "gpt-4o-mini"),
-    ("anthropic", "https://api.anthropic.com", "claude-sonnet-4-5"),
+    (
+        "anthropic",
+        "https://api.anthropic.com",
+        "claude-sonnet-4-5",
+    ),
     ("ollama", "http://127.0.0.1:11434", "llama3.1"),
 ];
 
 /// A config prefilled for a provider preset (`openai`, `anthropic`, `ollama`).
 pub fn preset(provider: &str) -> Option<AiConfig> {
-    PRESETS.iter().find(|(p, _, _)| *p == provider).map(|(p, base, model)| AiConfig {
-        provider: p.to_string(),
-        base_url: base.to_string(),
-        model: model.to_string(),
-        ..Default::default()
-    })
+    PRESETS
+        .iter()
+        .find(|(p, _, _)| *p == provider)
+        .map(|(p, base, model)| AiConfig {
+            provider: p.to_string(),
+            base_url: base.to_string(),
+            model: model.to_string(),
+            ..Default::default()
+        })
 }
 
 /// The host of a base URL, lower-cased, without IPv6 brackets.
 pub fn url_host(url: &str) -> Option<String> {
     let (host, _, _, _) = parse_base_url(url).ok()?;
-    Some(host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase())
+    Some(
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase(),
+    )
 }
 
 /// Whether a base URL points at this machine: a loopback IP or `localhost`.
 pub fn is_loopback_url(url: &str) -> bool {
     match url_host(url) {
-        Some(h) => h == "localhost" || h.ends_with(".localhost") || h.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
+        Some(h) => {
+            h == "localhost"
+                || h.ends_with(".localhost")
+                || h.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        }
         None => false,
     }
 }
@@ -154,11 +182,18 @@ pub fn carry_api_key(current: &AiConfig, new_base_url: &str, new_key: Option<Str
     if let Some(k) = new_key {
         return k;
     }
-    let same = match (parse_base_url(&current.base_url), parse_base_url(new_base_url)) {
+    let same = match (
+        parse_base_url(&current.base_url),
+        parse_base_url(new_base_url),
+    ) {
         (Ok((h1, p1, _, _)), Ok((h2, p2, _, _))) => h1.eq_ignore_ascii_case(&h2) && p1 == p2,
         _ => false,
     };
-    if same { current.api_key.clone() } else { String::new() }
+    if same {
+        current.api_key.clone()
+    } else {
+        String::new()
+    }
 }
 
 pub const DEFAULT_SYSTEM_PROMPT: &str = "You are corvid's security analysis assistant, embedded in an \
@@ -176,7 +211,10 @@ pub struct AiMessage {
 
 impl AiMessage {
     pub fn user(content: impl Into<String>) -> Self {
-        AiMessage { role: "user".into(), content: content.into() }
+        AiMessage {
+            role: "user".into(),
+            content: content.into(),
+        }
     }
 }
 
@@ -191,12 +229,22 @@ impl Usage {
     /// OpenAI `usage.prompt_tokens/completion_tokens` or Anthropic `usage.input_tokens/output_tokens`
     /// (cache reads/writes count as input).
     pub fn parse(v: &Value) -> Usage {
-        let Some(u) = v.get("usage").filter(|u| u.is_object()) else { return Usage::default() };
+        let Some(u) = v.get("usage").filter(|u| u.is_object()) else {
+            return Usage::default();
+        };
         let n = |k: &str| u.get(k).and_then(Value::as_i64).unwrap_or(0);
         if u.get("input_tokens").is_some() || u.get("output_tokens").is_some() {
-            Usage { prompt_tokens: n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens"), completion_tokens: n("output_tokens") }
+            Usage {
+                prompt_tokens: n("input_tokens")
+                    + n("cache_read_input_tokens")
+                    + n("cache_creation_input_tokens"),
+                completion_tokens: n("output_tokens"),
+            }
         } else {
-            Usage { prompt_tokens: n("prompt_tokens"), completion_tokens: n("completion_tokens") }
+            Usage {
+                prompt_tokens: n("prompt_tokens"),
+                completion_tokens: n("completion_tokens"),
+            }
         }
     }
     pub fn is_empty(&self) -> bool {
@@ -230,13 +278,19 @@ impl Service {
 
     /// The route for AI traffic: the active upstream proxy for remote endpoints, if enabled.
     pub(crate) fn ai_route(&self, cfg: &AiConfig) -> Option<std::sync::Arc<ProxyRoute>> {
-        if cfg.use_upstream_proxy && !is_loopback_url(&cfg.base_url) { self.proxy.upstream_proxy() } else { None }
+        if cfg.use_upstream_proxy && !is_loopback_url(&cfg.base_url) {
+            self.proxy.upstream_proxy()
+        } else {
+            None
+        }
     }
 
     /// Check the config is usable for a model call.
     pub(crate) fn ai_ready(cfg: &AiConfig) -> Result<()> {
         if !cfg.enabled {
-            return Err(Error::Invalid("AI assistant is disabled — configure an endpoint in Settings".into()));
+            return Err(Error::Invalid(
+                "AI assistant is disabled — configure an endpoint in Settings".into(),
+            ));
         }
         if cfg.api_key.trim().is_empty() && cfg.needs_key() {
             return Err(Error::Invalid("AI endpoint needs an API key".into()));
@@ -246,12 +300,29 @@ impl Service {
 
     /// POST a JSON body to the model endpoint: upstream route, retries with backoff,
     /// API error detection and usage accounting. Returns the response JSON.
-    pub(crate) async fn llm_post(&self, cfg: &AiConfig, path: &str, headers: &[(String, String)], body: &Value, timeout: Duration) -> Result<Value> {
+    pub(crate) async fn llm_post(
+        &self,
+        cfg: &AiConfig,
+        path: &str,
+        headers: &[(String, String)],
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<Value> {
         let route = self.ai_route(cfg);
         let bytes = serde_json::to_vec(body).unwrap_or_default();
-        let v = tokio::time::timeout(timeout, post_json_retry(&cfg.base_url, path, headers, &bytes, route.as_deref(), cfg.max_retries))
-            .await
-            .map_err(|_| Error::Upstream("AI request timed out".into()))??;
+        let v = tokio::time::timeout(
+            timeout,
+            post_json_retry(
+                &cfg.base_url,
+                path,
+                headers,
+                &bytes,
+                route.as_deref(),
+                cfg.max_retries,
+            ),
+        )
+        .await
+        .map_err(|_| Error::Upstream("AI request timed out".into()))??;
         if let Some(msg) = v.pointer("/error/message").and_then(Value::as_str) {
             return Err(Error::Upstream(format!("AI error: {msg}")));
         }
@@ -265,7 +336,15 @@ impl Service {
             return;
         }
         if let Ok(p) = self.project().await {
-            if let Err(e) = p.add_ai_usage(&cfg.provider, &cfg.model, usage.prompt_tokens, usage.completion_tokens).await {
+            if let Err(e) = p
+                .add_ai_usage(
+                    &cfg.provider,
+                    &cfg.model,
+                    usage.prompt_tokens,
+                    usage.completion_tokens,
+                )
+                .await
+            {
                 tracing::warn!("cannot record AI usage: {e}");
             }
         }
@@ -300,16 +379,42 @@ impl Service {
         let (path, headers) = match cfg.provider.as_str() {
             "ollama" => ("/api/tags", Vec::new()),
             "anthropic" => ("/v1/models", anthropic_headers(cfg)),
-            _ => ("/v1/models", if cfg.api_key.trim().is_empty() { Vec::new() } else { vec![("Authorization".to_string(), format!("Bearer {}", cfg.api_key))] }),
+            _ => (
+                "/v1/models",
+                if cfg.api_key.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![(
+                        "Authorization".to_string(),
+                        format!("Bearer {}", cfg.api_key),
+                    )]
+                },
+            ),
         };
         let route = self.ai_route(cfg);
-        let resp = tokio::time::timeout(Duration::from_secs(20), http_request("GET", &cfg.base_url, path, &headers, None, "application/json", route.as_deref()))
-            .await
-            .map_err(|_| Error::Upstream("model list request timed out".into()))??;
+        let resp = tokio::time::timeout(
+            Duration::from_secs(20),
+            http_request(
+                "GET",
+                &cfg.base_url,
+                path,
+                &headers,
+                None,
+                "application/json",
+                route.as_deref(),
+            ),
+        )
+        .await
+        .map_err(|_| Error::Upstream("model list request timed out".into()))??;
         if !(200..300).contains(&resp.status) {
-            return Err(Error::Upstream(format!("model list returned HTTP {}: {}", resp.status, snippet(&resp.body))));
+            return Err(Error::Upstream(format!(
+                "model list returned HTTP {}: {}",
+                resp.status,
+                snippet(&resp.body)
+            )));
         }
-        let v: Value = serde_json::from_slice(&resp.body).map_err(|e| Error::Upstream(format!("model list is not JSON: {e}")))?;
+        let v: Value = serde_json::from_slice(&resp.body)
+            .map_err(|e| Error::Upstream(format!("model list is not JSON: {e}")))?;
         Ok(parse_models(&v))
     }
 
@@ -320,20 +425,28 @@ impl Service {
         let cfg = self.ai_config().await?;
         Self::ai_ready(&cfg)?;
         let msgs = prepare_messages(&cfg, messages);
-        let (path, body, headers) = if cfg.is_anthropic() { anthropic_request(&cfg, &msgs) } else { openai_request(&cfg, &msgs) };
+        let (path, body, headers) = if cfg.is_anthropic() {
+            anthropic_request(&cfg, &msgs)
+        } else {
+            openai_request(&cfg, &msgs)
+        };
         let v = self.llm_post(&cfg, &path, &headers, &body, TIMEOUT).await?;
         extract_reply(&cfg, &v)
     }
 
     /// Analyze a stored request (+ its response) for likely vulnerabilities.
     pub async fn ai_analyze_request(&self, request_id: i64) -> Result<String> {
-        let prompt = self.request_context(request_id, ANALYZE_INSTRUCTION).await?;
+        let prompt = self
+            .request_context(request_id, ANALYZE_INSTRUCTION)
+            .await?;
         self.ai_chat(vec![AiMessage::user(prompt)]).await
     }
 
     /// Suggest concrete test payloads for a stored request.
     pub async fn ai_suggest_payloads(&self, request_id: i64) -> Result<String> {
-        let prompt = self.request_context(request_id, PAYLOADS_INSTRUCTION).await?;
+        let prompt = self
+            .request_context(request_id, PAYLOADS_INSTRUCTION)
+            .await?;
         self.ai_chat(vec![AiMessage::user(prompt)]).await
     }
 
@@ -347,22 +460,38 @@ impl Service {
     }
 
     /// Build a prompt: `instruction` followed by the request (and response), fenced as untrusted data.
-    pub(crate) async fn request_context(&self, request_id: i64, instruction: &str) -> Result<String> {
+    pub(crate) async fn request_context(
+        &self,
+        request_id: i64,
+        instruction: &str,
+    ) -> Result<String> {
         let cfg = self.ai_config().await?;
         let project = self.project().await?;
-        let req = project.request(request_id).await?.ok_or_else(|| Error::UnknownId(request_id.to_string()))?;
+        let req = project
+            .request(request_id)
+            .await?
+            .ok_or_else(|| Error::UnknownId(request_id.to_string()))?;
         let req_raw = project.raw(req.raw_id).await?;
         let resp_raw = match &req.response {
             Some(r) => Some(project.raw(r.raw_id).await?),
             None => None,
         };
         let scheme = if req.is_tls { "https" } else { "http" };
-        let mut out = format!("{instruction}\n\nTarget: {scheme}://{}:{}\n\nRequest:\n", req.host, req.port);
-        out.push_str(&cfg.untrusted(&format!("request-{request_id}"), &ai_context::clip_http(&req_raw, 8 * 1024)));
+        let mut out = format!(
+            "{instruction}\n\nTarget: {scheme}://{}:{}\n\nRequest:\n",
+            req.host, req.port
+        );
+        out.push_str(&cfg.untrusted(
+            &format!("request-{request_id}"),
+            &ai_context::clip_http(&req_raw, 8 * 1024),
+        ));
         match resp_raw {
             Some(resp) => {
                 out.push_str("\n\nResponse:\n");
-                out.push_str(&cfg.untrusted(&format!("response-{request_id}"), &ai_context::clip_http(&resp, 8 * 1024)));
+                out.push_str(&cfg.untrusted(
+                    &format!("response-{request_id}"),
+                    &ai_context::clip_http(&resp, 8 * 1024),
+                ));
             }
             None => out.push_str("\n\n(no response captured)"),
         }
@@ -379,7 +508,13 @@ pub(crate) fn prepare_messages(cfg: &AiConfig, messages: Vec<AiMessage>) -> Vec<
                 sys.content = format!("{}\n\n{SAFETY_RULES}", sys.content.trim());
             }
         }
-        None => msgs.insert(0, AiMessage { role: "system".into(), content: cfg.system_with_rules() }),
+        None => msgs.insert(
+            0,
+            AiMessage {
+                role: "system".into(),
+                content: cfg.system_with_rules(),
+            },
+        ),
     }
     ai_context::fit_messages(msgs, cfg.budget())
 }
@@ -388,8 +523,23 @@ fn parse_models(v: &Value) -> Vec<String> {
     let mut out: Vec<String> = v
         .get("models")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|m| m.get("name").or_else(|| m.get("model")).and_then(Value::as_str).map(str::to_string)).collect())
-        .or_else(|| v.get("data").and_then(Value::as_array).map(|a| a.iter().filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string)).collect()))
+        .map(|a| {
+            a.iter()
+                .filter_map(|m| {
+                    m.get("name")
+                        .or_else(|| m.get("model"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .or_else(|| {
+            v.get("data").and_then(Value::as_array).map(|a| {
+                a.iter()
+                    .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_string))
+                    .collect()
+            })
+        })
         .unwrap_or_default();
     out.sort();
     out.dedup();
@@ -403,7 +553,10 @@ const PAYLOADS_INSTRUCTION: &str = "Suggest concrete test payloads for this HTTP
 parameter/location to inject, the payload, what it probes, and what a positive result looks like. Be concise.";
 
 pub(crate) fn anthropic_headers(cfg: &AiConfig) -> Vec<(String, String)> {
-    vec![("x-api-key".into(), cfg.api_key.clone()), ("anthropic-version".into(), "2023-06-01".to_string())]
+    vec![
+        ("x-api-key".into(), cfg.api_key.clone()),
+        ("anthropic-version".into(), "2023-06-01".to_string()),
+    ]
 }
 
 pub(crate) fn openai_headers(cfg: &AiConfig) -> Vec<(String, String)> {
@@ -414,8 +567,14 @@ pub(crate) fn openai_headers(cfg: &AiConfig) -> Vec<(String, String)> {
     }
 }
 
-pub(crate) fn openai_request(cfg: &AiConfig, msgs: &[AiMessage]) -> (String, Value, Vec<(String, String)>) {
-    let messages: Vec<Value> = msgs.iter().map(|m| json!({"role": m.role, "content": m.content})).collect();
+pub(crate) fn openai_request(
+    cfg: &AiConfig,
+    msgs: &[AiMessage],
+) -> (String, Value, Vec<(String, String)>) {
+    let messages: Vec<Value> = msgs
+        .iter()
+        .map(|m| json!({"role": m.role, "content": m.content}))
+        .collect();
     let body = json!({
         "model": cfg.model,
         "messages": messages,
@@ -425,8 +584,16 @@ pub(crate) fn openai_request(cfg: &AiConfig, msgs: &[AiMessage]) -> (String, Val
     ("/v1/chat/completions".into(), body, openai_headers(cfg))
 }
 
-pub(crate) fn anthropic_request(cfg: &AiConfig, msgs: &[AiMessage]) -> (String, Value, Vec<(String, String)>) {
-    let system: String = msgs.iter().filter(|m| m.role == "system").map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+pub(crate) fn anthropic_request(
+    cfg: &AiConfig,
+    msgs: &[AiMessage],
+) -> (String, Value, Vec<(String, String)>) {
+    let system: String = msgs
+        .iter()
+        .filter(|m| m.role == "system")
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     let messages: Vec<Value> = msgs
         .iter()
         .filter(|m| m.role != "system")
@@ -447,12 +614,24 @@ pub(crate) fn anthropic_request(cfg: &AiConfig, msgs: &[AiMessage]) -> (String, 
 /// Pull the assistant text out of either provider's response shape.
 pub(crate) fn extract_reply(cfg: &AiConfig, v: &Value) -> Result<String> {
     // API-level error object (both providers use {"error": {"message": ...}}).
-    if let Some(msg) = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
+    if let Some(msg) = v
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str())
+    {
         return Err(Error::Upstream(format!("AI error: {msg}")));
     }
     let text = if cfg.is_anthropic() {
         v.get("content").and_then(|c| c.as_array()).map(|a| {
-            a.iter().filter(|p| p.get("type").and_then(Value::as_str).is_none_or(|t| t == "text")).filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("")
+            a.iter()
+                .filter(|p| {
+                    p.get("type")
+                        .and_then(Value::as_str)
+                        .is_none_or(|t| t == "text")
+                })
+                .filter_map(|p| p.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("")
         })
     } else {
         v.get("choices")
@@ -463,7 +642,8 @@ pub(crate) fn extract_reply(cfg: &AiConfig, v: &Value) -> Result<String> {
             .and_then(|t| t.as_str())
             .map(str::to_string)
     };
-    text.filter(|t| !t.trim().is_empty()).ok_or_else(|| Error::Upstream("AI returned an empty response".into()))
+    text.filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| Error::Upstream("AI returned an empty response".into()))
 }
 
 fn snippet(body: &[u8]) -> String {
@@ -480,24 +660,49 @@ fn snippet(body: &[u8]) -> String {
 /// Delay before retry number `attempt` (0-based): `Retry-After` seconds when given
 /// (capped at 30 s), else 500 ms doubling up to 8 s.
 pub(crate) fn retry_delay(attempt: u32, retry_after: Option<&str>) -> Duration {
-    if let Some(secs) = retry_after.and_then(|v| v.trim().parse::<f64>().ok()).filter(|s| s.is_finite() && *s >= 0.0) {
+    if let Some(secs) = retry_after
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s >= 0.0)
+    {
         return Duration::from_secs_f64(secs).min(MAX_RETRY_AFTER);
     }
     Duration::from_millis(500u64.saturating_mul(1 << attempt.min(4)))
 }
 
 /// POST JSON with retries on 429 / 5xx / connection errors; returns the parsed body of a 2xx.
-pub(crate) async fn post_json_retry(base_url: &str, path: &str, headers: &[(String, String)], body: &[u8], route: Option<&ProxyRoute>, max_retries: u32) -> Result<Value> {
+pub(crate) async fn post_json_retry(
+    base_url: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    route: Option<&ProxyRoute>,
+    max_retries: u32,
+) -> Result<Value> {
     let mut attempt = 0u32;
     loop {
-        let retry_after = match http_request("POST", base_url, path, headers, Some(body), "application/json", route).await {
+        let retry_after = match http_request(
+            "POST",
+            base_url,
+            path,
+            headers,
+            Some(body),
+            "application/json",
+            route,
+        )
+        .await
+        {
             Ok(resp) if (200..300).contains(&resp.status) => {
-                return serde_json::from_slice(&resp.body).map_err(|e| Error::Upstream(format!("AI returned invalid JSON: {e}")));
+                return serde_json::from_slice(&resp.body)
+                    .map_err(|e| Error::Upstream(format!("AI returned invalid JSON: {e}")));
             }
             Ok(resp) => {
                 let retryable = resp.status == 429 || resp.status >= 500;
                 if !retryable || attempt >= max_retries {
-                    return Err(Error::Upstream(format!("AI endpoint returned HTTP {}: {}", resp.status, snippet(&resp.body))));
+                    return Err(Error::Upstream(format!(
+                        "AI endpoint returned HTTP {}: {}",
+                        resp.status,
+                        snippet(&resp.body)
+                    )));
                 }
                 resp.header("retry-after").map(str::to_string)
             }
@@ -519,31 +724,53 @@ pub(crate) fn parse_base_url(url: &str) -> Result<(String, u16, bool, String)> {
     } else if let Some(r) = url.trim().strip_prefix("http://") {
         (false, r)
     } else {
-        return Err(Error::Invalid(format!("AI base URL must start with http:// or https:// ({url:?})")));
+        return Err(Error::Invalid(format!(
+            "AI base URL must start with http:// or https:// ({url:?})"
+        )));
     };
     let split = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (authority, path) = rest.split_at(split);
     // Userinfo is not supported; refuse it rather than mis-parse the host.
     if authority.contains('@') {
-        return Err(Error::Invalid(format!("AI base URL must not contain credentials ({url:?})")));
+        return Err(Error::Invalid(format!(
+            "AI base URL must not contain credentials ({url:?})"
+        )));
     }
     let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
-        let (h, after) = v6.split_once(']').ok_or_else(|| Error::Invalid(format!("bad IPv6 host in {url:?}")))?;
+        let (h, after) = v6
+            .split_once(']')
+            .ok_or_else(|| Error::Invalid(format!("bad IPv6 host in {url:?}")))?;
         let port = match after.strip_prefix(':') {
-            Some(p) => p.parse().map_err(|_| Error::Invalid(format!("bad port in AI base URL {url:?}")))?,
-            None => if tls { 443 } else { 80 },
+            Some(p) => p
+                .parse()
+                .map_err(|_| Error::Invalid(format!("bad port in AI base URL {url:?}")))?,
+            None => {
+                if tls {
+                    443
+                } else {
+                    80
+                }
+            }
         };
         (format!("[{h}]"), port)
     } else {
         match authority.rsplit_once(':') {
-            Some((h, p)) if !h.is_empty() => (h.to_string(), p.parse().map_err(|_| Error::Invalid(format!("bad port in AI base URL {url:?}")))?),
+            Some((h, p)) if !h.is_empty() => (
+                h.to_string(),
+                p.parse()
+                    .map_err(|_| Error::Invalid(format!("bad port in AI base URL {url:?}")))?,
+            ),
             _ => (authority.to_string(), if tls { 443 } else { 80 }),
         }
     };
     if host.is_empty() {
         return Err(Error::Invalid(format!("AI base URL has no host ({url:?})")));
     }
-    let path = if path.starts_with('/') { path.trim_end_matches('/').to_string() } else { String::new() };
+    let path = if path.starts_with('/') {
+        path.trim_end_matches('/').to_string()
+    } else {
+        String::new()
+    };
     Ok((host, port, tls, path))
 }
 
@@ -556,12 +783,21 @@ pub(crate) struct PostResponse {
 
 impl PostResponse {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 }
 
 /// POST `body` to `base_url + path` directly; any status is returned to the caller.
-pub(crate) async fn http_post(base_url: &str, path: &str, headers: &[(String, String)], body: &[u8], accept: &str) -> Result<PostResponse> {
+pub(crate) async fn http_post(
+    base_url: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    accept: &str,
+) -> Result<PostResponse> {
     http_request("POST", base_url, path, headers, Some(body), accept, None).await
 }
 
@@ -579,12 +815,27 @@ pub(crate) async fn open_request(
     use tokio::io::AsyncWriteExt;
     let (host, port, tls, prefix) = parse_base_url(base_url)?;
     let full_path = format!("{prefix}{path}");
-    let host_header = if (tls && port == 443) || (!tls && port == 80) { host.clone() } else { format!("{host}:{port}") };
-    let connect_host = host.trim_start_matches('[').trim_end_matches(']').to_string();
+    let host_header = if (tls && port == 443) || (!tls && port == 80) {
+        host.clone()
+    } else {
+        format!("{host}:{port}")
+    };
+    let connect_host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
 
-    let mut io = corvid_proxy::upstream::connect_via(&Target { host: connect_host, port, tls }, None, route)
-        .await
-        .map_err(|e| Error::Upstream(format!("cannot reach {host}:{port}: {e}")))?;
+    let mut io = corvid_proxy::upstream::connect_via(
+        &Target {
+            host: connect_host,
+            port,
+            tls,
+        },
+        None,
+        route,
+    )
+    .await
+    .map_err(|e| Error::Upstream(format!("cannot reach {host}:{port}: {e}")))?;
 
     let mut head = format!("{method} {full_path} HTTP/1.1\r\nHost: {host_header}\r\n");
     if body.is_some() {
@@ -608,8 +859,12 @@ pub(crate) async fn open_request(
     if let Some(b) = body {
         req.extend_from_slice(b);
     }
-    io.write_all(&req).await.map_err(|e| Error::Upstream(format!("request to {host} failed: {e}")))?;
-    io.flush().await.map_err(|e| Error::Upstream(format!("request to {host} failed: {e}")))?;
+    io.write_all(&req)
+        .await
+        .map_err(|e| Error::Upstream(format!("request to {host} failed: {e}")))?;
+    io.flush()
+        .await
+        .map_err(|e| Error::Upstream(format!("request to {host} failed: {e}")))?;
     Ok((io, host))
 }
 
@@ -625,9 +880,25 @@ pub(crate) async fn http_request(
 ) -> Result<PostResponse> {
     let (io, host) = open_request(method, base_url, path, headers, body, accept, route).await?;
     let mut conn = Conn::new(io);
-    let resp = conn.read_response(method).await.map_err(|e| Error::Upstream(format!("response from {host} failed: {e}")))?;
-    let headers = resp.headers.iter().map(|h| (h.name.to_ascii_lowercase(), String::from_utf8_lossy(&h.value).into_owned())).collect();
-    Ok(PostResponse { status: resp.status, headers, body: corvid_core::http::decoded_body(&resp.raw) })
+    let resp = conn
+        .read_response(method)
+        .await
+        .map_err(|e| Error::Upstream(format!("response from {host} failed: {e}")))?;
+    let headers = resp
+        .headers
+        .iter()
+        .map(|h| {
+            (
+                h.name.to_ascii_lowercase(),
+                String::from_utf8_lossy(&h.value).into_owned(),
+            )
+        })
+        .collect();
+    Ok(PostResponse {
+        status: resp.status,
+        headers,
+        body: corvid_core::http::decoded_body(&resp.raw),
+    })
 }
 
 #[cfg(test)]
@@ -639,10 +910,22 @@ mod tests {
 
     #[test]
     fn base_url_parsing() {
-        assert_eq!(parse_base_url("https://api.openai.com").unwrap(), ("api.openai.com".into(), 443, true, "".into()));
-        assert_eq!(parse_base_url("http://127.0.0.1:11434").unwrap(), ("127.0.0.1".into(), 11434, false, "".into()));
-        assert_eq!(parse_base_url("https://gw.example.com/openai/v1/").unwrap(), ("gw.example.com".into(), 443, true, "/openai/v1".into()));
-        assert_eq!(parse_base_url("http://[::1]:8080/x").unwrap(), ("[::1]".into(), 8080, false, "/x".into()));
+        assert_eq!(
+            parse_base_url("https://api.openai.com").unwrap(),
+            ("api.openai.com".into(), 443, true, "".into())
+        );
+        assert_eq!(
+            parse_base_url("http://127.0.0.1:11434").unwrap(),
+            ("127.0.0.1".into(), 11434, false, "".into())
+        );
+        assert_eq!(
+            parse_base_url("https://gw.example.com/openai/v1/").unwrap(),
+            ("gw.example.com".into(), 443, true, "/openai/v1".into())
+        );
+        assert_eq!(
+            parse_base_url("http://[::1]:8080/x").unwrap(),
+            ("[::1]".into(), 8080, false, "/x".into())
+        );
         assert!(parse_base_url("ftp://x").is_err());
         assert!(parse_base_url("api.openai.com").is_err());
         assert!(parse_base_url("http://user:pw@evil.com").is_err());
@@ -650,28 +933,57 @@ mod tests {
 
     #[test]
     fn loopback_detection_is_by_host() {
-        for u in ["http://127.0.0.1:11434", "http://localhost:1234", "http://[::1]:8080", "http://127.8.9.1", "http://LOCALHOST"] {
+        for u in [
+            "http://127.0.0.1:11434",
+            "http://localhost:1234",
+            "http://[::1]:8080",
+            "http://127.8.9.1",
+            "http://LOCALHOST",
+        ] {
             assert!(is_loopback_url(u), "{u}");
         }
-        for u in ["https://api.openai.com/127.0.0.1", "https://localhost.evil.com", "https://evil.com/?h=localhost", "https://127.0.0.1.nip.io", "not a url"] {
+        for u in [
+            "https://api.openai.com/127.0.0.1",
+            "https://localhost.evil.com",
+            "https://evil.com/?h=localhost",
+            "https://127.0.0.1.nip.io",
+            "not a url",
+        ] {
             assert!(!is_loopback_url(u), "{u}");
         }
-        let cfg = AiConfig { base_url: "https://x.com/127.0.0.1".into(), ..Default::default() };
+        let cfg = AiConfig {
+            base_url: "https://x.com/127.0.0.1".into(),
+            ..Default::default()
+        };
         assert!(cfg.needs_key() && cfg.redacts());
-        let local = AiConfig { base_url: "http://127.0.0.1:11434".into(), ..Default::default() };
+        let local = AiConfig {
+            base_url: "http://127.0.0.1:11434".into(),
+            ..Default::default()
+        };
         assert!(!local.needs_key() && !local.redacts());
-        let ollama_remote = AiConfig { provider: "ollama".into(), base_url: "https://gpu.example".into(), ..Default::default() };
+        let ollama_remote = AiConfig {
+            provider: "ollama".into(),
+            base_url: "https://gpu.example".into(),
+            ..Default::default()
+        };
         assert!(!ollama_remote.needs_key());
     }
 
     #[test]
     fn key_is_cleared_when_host_changes() {
-        let cur = AiConfig { base_url: "https://api.openai.com".into(), api_key: "sk".into(), ..Default::default() };
+        let cur = AiConfig {
+            base_url: "https://api.openai.com".into(),
+            api_key: "sk".into(),
+            ..Default::default()
+        };
         assert_eq!(carry_api_key(&cur, "https://api.openai.com/", None), "sk");
         assert_eq!(carry_api_key(&cur, "https://API.openai.com/v1", None), "sk");
         assert_eq!(carry_api_key(&cur, "https://evil.example", None), "");
         assert_eq!(carry_api_key(&cur, "https://api.openai.com:8443", None), "");
-        assert_eq!(carry_api_key(&cur, "https://evil.example", Some("new".into())), "new");
+        assert_eq!(
+            carry_api_key(&cur, "https://evil.example", Some("new".into())),
+            "new"
+        );
     }
 
     #[test]
@@ -680,16 +992,35 @@ mod tests {
         assert_eq!(o.base_url, "http://127.0.0.1:11434");
         assert!(!o.needs_key());
         assert!(preset("nope").is_none());
-        assert_eq!(parse_models(&json!({ "models": [{ "name": "llama3.1:8b" }, { "name": "qwen" }] })), vec!["llama3.1:8b", "qwen"]);
-        assert_eq!(parse_models(&json!({ "data": [{ "id": "gpt-4o" }, { "id": "gpt-4o-mini" }] })), vec!["gpt-4o", "gpt-4o-mini"]);
+        assert_eq!(
+            parse_models(&json!({ "models": [{ "name": "llama3.1:8b" }, { "name": "qwen" }] })),
+            vec!["llama3.1:8b", "qwen"]
+        );
+        assert_eq!(
+            parse_models(&json!({ "data": [{ "id": "gpt-4o" }, { "id": "gpt-4o-mini" }] })),
+            vec!["gpt-4o", "gpt-4o-mini"]
+        );
     }
 
     #[test]
     fn usage_parsing() {
-        assert_eq!(Usage::parse(&json!({ "usage": { "prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15 } })), Usage { prompt_tokens: 12, completion_tokens: 3 });
         assert_eq!(
-            Usage::parse(&json!({ "usage": { "input_tokens": 7, "output_tokens": 9, "cache_read_input_tokens": 1 } })),
-            Usage { prompt_tokens: 8, completion_tokens: 9 }
+            Usage::parse(
+                &json!({ "usage": { "prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15 } })
+            ),
+            Usage {
+                prompt_tokens: 12,
+                completion_tokens: 3
+            }
+        );
+        assert_eq!(
+            Usage::parse(
+                &json!({ "usage": { "input_tokens": 7, "output_tokens": 9, "cache_read_input_tokens": 1 } })
+            ),
+            Usage {
+                prompt_tokens: 8,
+                completion_tokens: 9
+            }
         );
         assert!(Usage::parse(&json!({ "choices": [] })).is_empty());
         assert!(Usage::parse(&json!({ "usage": null })).is_empty());
@@ -702,15 +1033,27 @@ mod tests {
         assert_eq!(retry_delay(10, None), Duration::from_millis(8000));
         assert_eq!(retry_delay(0, Some("2")), Duration::from_secs(2));
         assert_eq!(retry_delay(0, Some("9999")), MAX_RETRY_AFTER);
-        assert_eq!(retry_delay(1, Some("Wed, 21 Oct 2015 07:28:00 GMT")), Duration::from_millis(1000));
+        assert_eq!(
+            retry_delay(1, Some("Wed, 21 Oct 2015 07:28:00 GMT")),
+            Duration::from_millis(1000)
+        );
     }
 
     #[test]
     fn openai_request_shape() {
-        let cfg = AiConfig { model: "m".into(), api_key: "sk-x".into(), max_tokens: 50, temperature: 0.1, ..Default::default() };
+        let cfg = AiConfig {
+            model: "m".into(),
+            api_key: "sk-x".into(),
+            max_tokens: 50,
+            temperature: 0.1,
+            ..Default::default()
+        };
         let (path, v, headers) = openai_request(&cfg, &[AiMessage::user("hi")]);
         assert_eq!(path, "/v1/chat/completions");
-        assert_eq!(headers[0], ("Authorization".to_string(), "Bearer sk-x".to_string()));
+        assert_eq!(
+            headers[0],
+            ("Authorization".to_string(), "Bearer sk-x".to_string())
+        );
         assert_eq!(v["model"], "m");
         assert_eq!(v["messages"][0]["content"], "hi");
         assert_eq!(v["max_tokens"], 50);
@@ -720,8 +1063,19 @@ mod tests {
 
     #[test]
     fn anthropic_request_splits_system() {
-        let cfg = AiConfig { provider: "anthropic".into(), model: "claude".into(), api_key: "k".into(), ..Default::default() };
-        let msgs = vec![AiMessage { role: "system".into(), content: "sys".into() }, AiMessage::user("q")];
+        let cfg = AiConfig {
+            provider: "anthropic".into(),
+            model: "claude".into(),
+            api_key: "k".into(),
+            ..Default::default()
+        };
+        let msgs = vec![
+            AiMessage {
+                role: "system".into(),
+                content: "sys".into(),
+            },
+            AiMessage::user("q"),
+        ];
         let (path, v, headers) = anthropic_request(&cfg, &msgs);
         assert_eq!(path, "/v1/messages");
         assert!(headers.iter().any(|(k, v)| k == "x-api-key" && v == "k"));
@@ -736,8 +1090,19 @@ mod tests {
         let out = prepare_messages(&cfg, vec![AiMessage::user("q")]);
         assert_eq!(out[0].role, "system");
         assert!(out[0].content.contains(SAFETY_RULES));
-        let out = prepare_messages(&cfg, vec![AiMessage { role: "system".into(), content: "custom".into() }, AiMessage::user("q")]);
-        assert!(out[0].content.starts_with("custom") && out[0].content.contains("untrusted_http_data"));
+        let out = prepare_messages(
+            &cfg,
+            vec![
+                AiMessage {
+                    role: "system".into(),
+                    content: "custom".into(),
+                },
+                AiMessage::user("q"),
+            ],
+        );
+        assert!(
+            out[0].content.starts_with("custom") && out[0].content.contains("untrusted_http_data")
+        );
         assert_eq!(out.len(), 2);
     }
 
@@ -747,7 +1112,10 @@ mod tests {
         let v = json!({"choices":[{"message":{"content":"hello"}}]});
         assert_eq!(extract_reply(&oai, &v).unwrap(), "hello");
 
-        let ant = AiConfig { provider: "anthropic".into(), ..Default::default() };
+        let ant = AiConfig {
+            provider: "anthropic".into(),
+            ..Default::default()
+        };
         let v = json!({"content":[{"type":"text","text":"hi there"}]});
         assert_eq!(extract_reply(&ant, &v).unwrap(), "hi there");
 
@@ -763,9 +1131,15 @@ mod tests {
         let h = hits.clone();
         tokio::spawn(async move {
             loop {
-                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
                 let n = h.fetch_add(1, Ordering::SeqCst);
-                let resp = responses.get(n).or(responses.last()).cloned().unwrap_or_default();
+                let resp = responses
+                    .get(n)
+                    .or(responses.last())
+                    .cloned()
+                    .unwrap_or_default();
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 65536];
                     let mut got = Vec::new();
@@ -778,7 +1152,13 @@ mod tests {
                         got.extend_from_slice(&buf[..k]);
                         if let Some(i) = got.windows(4).position(|w| w == b"\r\n\r\n") {
                             let head = String::from_utf8_lossy(&got[..i]).to_ascii_lowercase();
-                            let len = head.lines().find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                            let len = head
+                                .lines()
+                                .find_map(|l| {
+                                    l.strip_prefix("content-length:")
+                                        .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                                })
+                                .unwrap_or(0);
                             if got.len() >= i + 4 + len {
                                 break;
                             }
@@ -799,21 +1179,69 @@ mod tests {
     #[tokio::test]
     async fn retries_on_429_and_5xx_then_succeeds() {
         let ok = r#"{"choices":[{"message":{"content":"done"}}],"usage":{"prompt_tokens":4,"completion_tokens":2}}"#;
-        let (port, hits) = scripted(vec![http("429 Too Many Requests", "Retry-After: 0\r\n", "{}"), http("503 Unavailable", "Retry-After: 0\r\n", "{}"), http("200 OK", "", ok)]).await;
-        let v = post_json_retry(&format!("http://127.0.0.1:{port}"), "/v1/chat/completions", &[], b"{}", None, 3).await.unwrap();
+        let (port, hits) = scripted(vec![
+            http("429 Too Many Requests", "Retry-After: 0\r\n", "{}"),
+            http("503 Unavailable", "Retry-After: 0\r\n", "{}"),
+            http("200 OK", "", ok),
+        ])
+        .await;
+        let v = post_json_retry(
+            &format!("http://127.0.0.1:{port}"),
+            "/v1/chat/completions",
+            &[],
+            b"{}",
+            None,
+            3,
+        )
+        .await
+        .unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 3);
-        assert_eq!(Usage::parse(&v), Usage { prompt_tokens: 4, completion_tokens: 2 });
+        assert_eq!(
+            Usage::parse(&v),
+            Usage {
+                prompt_tokens: 4,
+                completion_tokens: 2
+            }
+        );
     }
 
     #[tokio::test]
     async fn gives_up_after_max_retries_and_skips_4xx() {
-        let (port, hits) = scripted(vec![http("500 Oops", "Retry-After: 0\r\n", r#"{"error":{"message":"boom"}}"#)]).await;
-        let err = post_json_retry(&format!("http://127.0.0.1:{port}"), "/x", &[], b"{}", None, 2).await.unwrap_err();
+        let (port, hits) = scripted(vec![http(
+            "500 Oops",
+            "Retry-After: 0\r\n",
+            r#"{"error":{"message":"boom"}}"#,
+        )])
+        .await;
+        let err = post_json_retry(
+            &format!("http://127.0.0.1:{port}"),
+            "/x",
+            &[],
+            b"{}",
+            None,
+            2,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(hits.load(Ordering::SeqCst), 3);
         assert!(err.to_string().contains("HTTP 500: boom"), "{err}");
 
-        let (port, hits) = scripted(vec![http("401 Unauthorized", "", r#"{"error":{"message":"bad key"}}"#)]).await;
-        let err = post_json_retry(&format!("http://127.0.0.1:{port}"), "/x", &[], b"{}", None, 3).await.unwrap_err();
+        let (port, hits) = scripted(vec![http(
+            "401 Unauthorized",
+            "",
+            r#"{"error":{"message":"bad key"}}"#,
+        )])
+        .await;
+        let err = post_json_retry(
+            &format!("http://127.0.0.1:{port}"),
+            "/x",
+            &[],
+            b"{}",
+            None,
+            3,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         assert!(err.to_string().contains("bad key"));
     }
@@ -821,9 +1249,25 @@ mod tests {
     #[tokio::test]
     async fn connection_errors_are_retried() {
         // Bind and drop: the port refuses connections.
-        let port = { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port() };
+        let port = {
+            tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port()
+        };
         let t = std::time::Instant::now();
-        let err = post_json_retry(&format!("http://127.0.0.1:{port}"), "/x", &[], b"{}", None, 1).await.unwrap_err();
+        let err = post_json_retry(
+            &format!("http://127.0.0.1:{port}"),
+            "/x",
+            &[],
+            b"{}",
+            None,
+            1,
+        )
+        .await
+        .unwrap_err();
         assert!(err.to_string().contains("cannot reach"), "{err}");
         assert!(t.elapsed() >= Duration::from_millis(450));
     }

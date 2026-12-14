@@ -55,7 +55,12 @@ struct ChatMsg {
 
 impl ChatMsg {
     fn new(role: &'static str, content: String, attachment: Option<String>) -> Self {
-        ChatMsg { role, content, attachment, at: chrono::Local::now().format("%H:%M").to_string() }
+        ChatMsg {
+            role,
+            content,
+            attachment,
+            at: chrono::Local::now().format("%H:%M").to_string(),
+        }
     }
 }
 
@@ -105,14 +110,32 @@ pub struct Attachment {
 impl Attachment {
     pub fn request(id: i64, label: impl Into<String>) -> Self {
         let label = label.into();
-        let label = if label.trim().is_empty() { format!("#{id}") } else { label };
-        Attachment { request_id: Some(id), label, raw: None, auto: false }
+        let label = if label.trim().is_empty() {
+            format!("#{id}")
+        } else {
+            label
+        };
+        Attachment {
+            request_id: Some(id),
+            label,
+            raw: None,
+            auto: false,
+        }
     }
 
     pub fn raw(label: impl Into<String>, raw: String) -> Self {
         let label = label.into();
-        let label = if label.trim().is_empty() { "HTTP message".to_string() } else { label };
-        Attachment { request_id: None, label, raw: Some(raw), auto: false }
+        let label = if label.trim().is_empty() {
+            "HTTP message".to_string()
+        } else {
+            label
+        };
+        Attachment {
+            request_id: None,
+            label,
+            raw: Some(raw),
+            auto: false,
+        }
     }
 }
 
@@ -169,13 +192,22 @@ pub struct AiChat {
 }
 
 impl AiChat {
-    pub fn new(backend: BackendHandle, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        backend: BackendHandle,
+        compact: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| EditorState::new(window, cx).soft_wrap(true));
-        let rename_input = cx.new(|cx| InputState::new(window, cx).placeholder("Conversation title"));
+        let rename_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Conversation title"));
         let subs = vec![
             // Ctrl/Cmd+Enter in the composer sends.
             cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { secondary: true, .. } = ev {
+                if let InputEvent::PressEnter {
+                    secondary: true, ..
+                } = ev
+                {
                     this.send(window, cx);
                 }
             }),
@@ -188,7 +220,8 @@ impl AiChat {
 
         // Items are written one after the other on the backend runtime, so the
         // saved order is the transcript order.
-        let (persist_tx, mut persist_rx) = tokio::sync::mpsc::unbounded_channel::<(i64, AgentItem)>();
+        let (persist_tx, mut persist_rx) =
+            tokio::sync::mpsc::unbounded_channel::<(i64, AgentItem)>();
         let svc = backend.service();
         // `call` spawns right away; the completion future is not needed.
         drop(backend.call(async move {
@@ -231,8 +264,15 @@ impl AiChat {
             pending_input: None,
             usage: None,
             persist_tx,
-            autoprompt: if compact { None } else { std::env::var("CORVID_ASSISTANT_PROMPT").ok().filter(|p| !p.trim().is_empty()) },
-            autoapprove: !compact && std::env::var("CORVID_ASSISTANT_AUTOAPPROVE").is_ok_and(|v| v == "1"),
+            autoprompt: if compact {
+                None
+            } else {
+                std::env::var("CORVID_ASSISTANT_PROMPT")
+                    .ok()
+                    .filter(|p| !p.trim().is_empty())
+            },
+            autoapprove: !compact
+                && std::env::var("CORVID_ASSISTANT_AUTOAPPROVE").is_ok_and(|v| v == "1"),
             _subs: subs,
         };
         this.reload_config(cx);
@@ -263,7 +303,9 @@ impl AiChat {
 
     pub fn reload_config(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.ai_config().await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.ai_config().await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -279,7 +321,9 @@ impl AiChat {
 
     pub fn reload_conversations(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.ai_conversations().await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.ai_conversations().await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -294,7 +338,9 @@ impl AiChat {
 
     pub fn reload_usage(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.ai_usage().await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.ai_usage().await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -325,7 +371,11 @@ impl AiChat {
 
     /// The model is thinking or streaming, a tool is running, or a call waits for approval.
     pub fn active(&self) -> bool {
-        self.busy || self.stream.is_some() || self.cards().any(|(_, t)| t.batch == self.batch && matches!(t.state, CardState::Pending | CardState::Running))
+        self.busy
+            || self.stream.is_some()
+            || self.cards().any(|(_, t)| {
+                t.batch == self.batch && matches!(t.state, CardState::Pending | CardState::Running)
+            })
     }
 
     /// Drop the MCP tool catalogue so the next agent turn rebuilds it.
@@ -365,7 +415,10 @@ impl AiChat {
 
     /// Attach stored request `id`, then fill in its method and path.
     pub fn attach_request(&mut self, id: i64, auto: bool, cx: &mut Context<Self>) {
-        self.attached = Some(Attachment { auto, ..Attachment::request(id, "") });
+        self.attached = Some(Attachment {
+            auto,
+            ..Attachment::request(id, "")
+        });
         cx.notify();
         let svc = self.backend.service();
         let fut = self.backend.call(async move {
@@ -398,13 +451,21 @@ impl AiChat {
     }
 
     /// Attach `attach` and send `prompt` (or put it in the composer when no model is set up).
-    pub fn ask(&mut self, attach: Attachment, prompt: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn ask(
+        &mut self,
+        attach: Attachment,
+        prompt: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.active() {
             self.error = Some("Wait for the current reply or press Stop first".into());
             cx.notify();
             return;
         }
-        let label_missing = attach.request_id.is_some() && attach.label.starts_with('#') && !attach.label.contains(' ');
+        let label_missing = attach.request_id.is_some()
+            && attach.label.starts_with('#')
+            && !attach.label.contains(' ');
         let id = attach.request_id;
         self.attached = Some(attach);
         if self.ready() {
@@ -413,7 +474,8 @@ impl AiChat {
             if let (Some(id), true) = (id, label_missing) {
                 self.attach_request(id, false, cx);
             }
-            self.input.update(cx, |e, cx| e.set_value(prompt, window, cx));
+            self.input
+                .update(cx, |e, cx| e.set_value(prompt, window, cx));
             self.error = Some(ai_ui::NOT_CONFIGURED.into());
         }
         cx.notify();
@@ -445,7 +507,11 @@ impl AiChat {
                 self.dismissed_ctx = a.request_id;
             }
         }
-        self.transcript.push(Entry::Msg(ChatMsg::new("user", text.clone(), attach.as_ref().map(|a| a.label.clone()))));
+        self.transcript.push(Entry::Msg(ChatMsg::new(
+            "user",
+            text.clone(),
+            attach.as_ref().map(|a| a.label.clone()),
+        )));
         self.error = None;
         self.busy = true;
         self.stopped = false;
@@ -458,7 +524,15 @@ impl AiChat {
         let title = title_from(&text);
         let cfg = self.cfg.clone();
         let fut = self.backend.call(async move {
-            let conv = if need_conv { Some(svc.create_ai_conversation(&title, kind).await.map_err(|e| e.to_string())?) } else { None };
+            let conv = if need_conv {
+                Some(
+                    svc.create_ai_conversation(&title, kind)
+                        .await
+                        .map_err(|e| e.to_string())?,
+                )
+            } else {
+                None
+            };
             let context = match attach {
                 Some(a) => Some(attachment_context(&svc, &cfg, &a).await?),
                 None => None,
@@ -507,13 +581,16 @@ impl AiChat {
     /// Plain chat: stream the reply into a new assistant message.
     fn stream_reply(&mut self, cx: &mut Context<Self>) {
         let msgs = chat_messages(&self.items);
-        self.transcript.push(Entry::Msg(ChatMsg::new("assistant", String::new(), None)));
+        self.transcript
+            .push(Entry::Msg(ChatMsg::new("assistant", String::new(), None)));
         let ix = self.transcript.len() - 1;
         self.stream_ix = Some(ix);
         self.scroll.scroll_to_bottom();
         cx.notify();
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.ai_chat_stream(msgs).await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.ai_chat_stream(msgs).await.map_err(|e| e.to_string()) });
         let task = cx.spawn(async move |this, cx| {
             let mut rx = match fut.await.and_then(|r| r) {
                 Ok(rx) => rx,
@@ -555,7 +632,9 @@ impl AiChat {
     fn end_stream(&mut self, err: Option<String>, text: Option<String>, cx: &mut Context<Self>) {
         // Dropping the task (if still held) cancels the request.
         self.stream = None;
-        let Some(ix) = self.stream_ix.take() else { return };
+        let Some(ix) = self.stream_ix.take() else {
+            return;
+        };
         let mut content = String::new();
         if let Some(Entry::Msg(m)) = self.transcript.get_mut(ix) {
             if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
@@ -568,7 +647,10 @@ impl AiChat {
                 self.transcript.pop();
             }
         } else {
-            self.push_item(AgentItem::Assistant { text: content, calls: Vec::new() });
+            self.push_item(AgentItem::Assistant {
+                text: content,
+                calls: Vec::new(),
+            });
         }
         if let Some(e) = err {
             self.error = Some(e.into());
@@ -582,17 +664,23 @@ impl AiChat {
     fn stop(&mut self, cx: &mut Context<Self>) {
         if self.stream_ix.is_some() {
             self.end_stream(None, None, cx);
-            self.transcript.push(Entry::Note("Stopped. Send a message to continue.".into()));
+            self.transcript
+                .push(Entry::Note("Stopped. Send a message to continue.".into()));
             cx.notify();
             return;
         }
         self.stopped = true;
         self.busy = false;
-        let pending: Vec<usize> = self.cards().filter(|(_, t)| t.batch == self.batch && t.state == CardState::Pending).map(|(i, _)| i).collect();
+        let pending: Vec<usize> = self
+            .cards()
+            .filter(|(_, t)| t.batch == self.batch && t.state == CardState::Pending)
+            .map(|(i, _)| i)
+            .collect();
         for ix in pending {
             self.deny(ix, "Stopped by the operator.", cx);
         }
-        self.transcript.push(Entry::Note("Stopped. Send a message to continue.".into()));
+        self.transcript
+            .push(Entry::Note("Stopped. Send a message to continue.".into()));
         cx.notify();
     }
 
@@ -601,10 +689,13 @@ impl AiChat {
     // -----------------------------------------------------------------------
 
     fn cards(&self) -> impl Iterator<Item = (usize, &ToolCard)> {
-        self.transcript.iter().enumerate().filter_map(|(i, e)| match e {
-            Entry::Tool(t) => Some((i, t)),
-            _ => None,
-        })
+        self.transcript
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| match e {
+                Entry::Tool(t) => Some((i, t)),
+                _ => None,
+            })
     }
 
     fn card_mut(&mut self, ix: usize) -> Option<&mut ToolCard> {
@@ -615,10 +706,17 @@ impl AiChat {
     }
 
     fn waiting_for_approval(&self) -> usize {
-        if self.cards().any(|(_, t)| t.batch == self.batch && t.state == CardState::Running) {
+        if self
+            .cards()
+            .any(|(_, t)| t.batch == self.batch && t.state == CardState::Running)
+        {
             return 0;
         }
-        self.cards().filter(|(_, t)| t.batch == self.batch && t.state == CardState::Pending && !self.auto_ok(t)).count()
+        self.cards()
+            .filter(|(_, t)| {
+                t.batch == self.batch && t.state == CardState::Pending && !self.auto_ok(t)
+            })
+            .count()
     }
 
     fn auto_ok(&self, t: &ToolCard) -> bool {
@@ -631,7 +729,9 @@ impl AiChat {
             return;
         }
         if self.steps >= MAX_STEPS {
-            self.transcript.push(Entry::Note(format!("Paused after {MAX_STEPS} model turns. Send a message to continue.")));
+            self.transcript.push(Entry::Note(format!(
+                "Paused after {MAX_STEPS} model turns. Send a message to continue."
+            )));
             cx.notify();
             return;
         }
@@ -651,7 +751,10 @@ impl AiChat {
                 Some(c) => c,
                 None => Arc::new(svc.agent_tools().await.map_err(|e| e.to_string())?),
             };
-            let reply = svc.agent_step(&items, &cat).await.map_err(|e| e.to_string())?;
+            let reply = svc
+                .agent_step(&items, &cat)
+                .await
+                .map_err(|e| e.to_string())?;
             Ok::<_, String>((cat, reply))
         });
         cx.spawn(async move |this, cx| {
@@ -662,7 +765,9 @@ impl AiChat {
                     Ok((cat, reply)) => {
                         if this.catalogue.is_none() {
                             for (server, err) in &cat.errors {
-                                this.transcript.push(Entry::Note(format!("MCP server `{server}` is unavailable: {err}")));
+                                this.transcript.push(Entry::Note(format!(
+                                    "MCP server `{server}` is unavailable: {err}"
+                                )));
                             }
                         }
                         this.catalogue = Some(cat.clone());
@@ -672,9 +777,16 @@ impl AiChat {
                             return;
                         }
                         if !reply.text.trim().is_empty() {
-                            this.transcript.push(Entry::Msg(ChatMsg::new("assistant", reply.text.clone(), None)));
+                            this.transcript.push(Entry::Msg(ChatMsg::new(
+                                "assistant",
+                                reply.text.clone(),
+                                None,
+                            )));
                         }
-                        this.push_item(AgentItem::Assistant { text: reply.text.clone(), calls: reply.calls.clone() });
+                        this.push_item(AgentItem::Assistant {
+                            text: reply.text.clone(),
+                            calls: reply.calls.clone(),
+                        });
                         if reply.calls.is_empty() {
                             this.reload_usage(cx);
                             this.reload_conversations(cx);
@@ -683,8 +795,14 @@ impl AiChat {
                             for call in reply.calls {
                                 let spec = cat.find(&call.name);
                                 this.transcript.push(Entry::Tool(ToolCard {
-                                    server: spec.map(|s| s.server.clone().unwrap_or_else(|| "corvid".into())).unwrap_or_else(|| "?".into()),
-                                    tool: spec.map(|s| s.tool.clone()).unwrap_or_else(|| call.name.clone()),
+                                    server: spec
+                                        .map(|s| {
+                                            s.server.clone().unwrap_or_else(|| "corvid".into())
+                                        })
+                                        .unwrap_or_else(|| "?".into()),
+                                    tool: spec
+                                        .map(|s| s.tool.clone())
+                                        .unwrap_or_else(|| call.name.clone()),
                                     read_only: spec.is_some_and(|s| s.read_only),
                                     batch: this.batch,
                                     state: CardState::Pending,
@@ -709,15 +827,23 @@ impl AiChat {
     /// Run the next call that may run, or step the model once the batch is resolved.
     fn advance(&mut self, cx: &mut Context<Self>) {
         let batch = self.batch;
-        if self.cards().any(|(_, t)| t.batch == batch && t.state == CardState::Running) {
+        if self
+            .cards()
+            .any(|(_, t)| t.batch == batch && t.state == CardState::Running)
+        {
             return;
         }
-        let next = self.cards().find(|(_, t)| t.batch == batch && t.state == CardState::Pending && self.auto_ok(t)).map(|(i, _)| i);
+        let next = self
+            .cards()
+            .find(|(_, t)| t.batch == batch && t.state == CardState::Pending && self.auto_ok(t))
+            .map(|(i, _)| i);
         if let Some(ix) = next {
             self.run_card(ix, cx);
             return;
         }
-        let waiting = self.cards().any(|(_, t)| t.batch == batch && t.state == CardState::Pending);
+        let waiting = self
+            .cards()
+            .any(|(_, t)| t.batch == batch && t.state == CardState::Pending);
         if !waiting && !self.stopped && batch > 0 && self.cards().any(|(_, t)| t.batch == batch) {
             self.step(cx);
         }
@@ -725,19 +851,32 @@ impl AiChat {
     }
 
     fn run_card(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(cat) = self.catalogue.clone() else { return };
-        let Some(card) = self.card_mut(ix) else { return };
+        let Some(cat) = self.catalogue.clone() else {
+            return;
+        };
+        let Some(card) = self.card_mut(ix) else {
+            return;
+        };
         card.state = CardState::Running;
         let call = card.call.clone();
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.agent_execute(&call, &cat).await });
+        let fut = self
+            .backend
+            .call(async move { svc.agent_execute(&call, &cat).await });
         cx.spawn(async move |this, cx| {
             let r = fut.await.unwrap_or_else(|e| (e, true));
             let _ = this.update(cx, |this, cx| {
-                let Some(card) = this.card_mut(ix) else { return };
+                let Some(card) = this.card_mut(ix) else {
+                    return;
+                };
                 card.state = CardState::Done;
                 card.result = Some(r.clone());
-                let item = AgentItem::ToolResult { call_id: card.call.id.clone(), name: card.call.name.clone(), content: r.0, is_error: r.1 };
+                let item = AgentItem::ToolResult {
+                    call_id: card.call.id.clone(),
+                    name: card.call.name.clone(),
+                    content: r.0,
+                    is_error: r.1,
+                };
                 this.push_item(item);
                 this.advance(cx);
                 cx.notify();
@@ -767,12 +906,19 @@ impl AiChat {
     }
 
     fn deny(&mut self, ix: usize, reason: &str, cx: &mut Context<Self>) {
-        let Some(card) = self.card_mut(ix) else { return };
+        let Some(card) = self.card_mut(ix) else {
+            return;
+        };
         if card.state != CardState::Pending {
             return;
         }
         card.state = CardState::Denied;
-        let item = AgentItem::ToolResult { call_id: card.call.id.clone(), name: card.call.name.clone(), content: reason.to_string(), is_error: true };
+        let item = AgentItem::ToolResult {
+            call_id: card.call.id.clone(),
+            name: card.call.name.clone(),
+            content: reason.to_string(),
+            is_error: true,
+        };
         self.push_item(item);
         self.advance(cx);
     }
@@ -818,7 +964,9 @@ impl AiChat {
             return;
         }
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.agent_transcript(id).await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.agent_transcript(id).await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -847,18 +995,28 @@ impl AiChat {
         self.error = None;
         self.copied = None;
         self.stopped = false;
-        if let Some(agent) = self.conversations.iter().find(|c| c.id == id).map(|c| c.kind == "agent") {
+        if let Some(agent) = self
+            .conversations
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.kind == "agent")
+        {
             self.agent_mode = agent;
         }
         for item in &items {
             match item {
                 AgentItem::User(t) => {
                     let (shown, att) = split_attachment(t);
-                    self.transcript.push(Entry::Msg(ChatMsg::new("user", shown, att)));
+                    self.transcript
+                        .push(Entry::Msg(ChatMsg::new("user", shown, att)));
                 }
                 AgentItem::Assistant { text, calls } => {
                     if !text.trim().is_empty() {
-                        self.transcript.push(Entry::Msg(ChatMsg::new("assistant", text.clone(), None)));
+                        self.transcript.push(Entry::Msg(ChatMsg::new(
+                            "assistant",
+                            text.clone(),
+                            None,
+                        )));
                     }
                     if !calls.is_empty() {
                         self.batch += 1;
@@ -881,7 +1039,12 @@ impl AiChat {
                         }
                     }
                 }
-                AgentItem::ToolResult { call_id, content, is_error, .. } => {
+                AgentItem::ToolResult {
+                    call_id,
+                    content,
+                    is_error,
+                    ..
+                } => {
                     let card = self.transcript.iter_mut().rev().find_map(|e| match e {
                         Entry::Tool(t) if t.call.id == *call_id => Some(t),
                         _ => None,
@@ -895,29 +1058,49 @@ impl AiChat {
         }
         // Calls that never got a result (the app closed mid-turn): answer them so
         // the provider accepts the transcript. Not saved.
-        let unanswered: Vec<ToolCall> = self.cards().filter(|(_, t)| t.result.is_none()).map(|(_, t)| t.call.clone()).collect();
+        let unanswered: Vec<ToolCall> = self
+            .cards()
+            .filter(|(_, t)| t.result.is_none())
+            .map(|(_, t)| t.call.clone())
+            .collect();
         for call in unanswered {
-            items.push(AgentItem::ToolResult { call_id: call.id, name: call.name, content: "Not run: the conversation was closed before this call ran.".into(), is_error: true });
+            items.push(AgentItem::ToolResult {
+                call_id: call.id,
+                name: call.name,
+                content: "Not run: the conversation was closed before this call ran.".into(),
+                is_error: true,
+            });
         }
         self.items = items;
     }
 
     fn start_rename(&mut self, id: i64, cx: &mut Context<Self>) {
-        let title = self.conversations.iter().find(|c| c.id == id).map(|c| c.title.clone()).unwrap_or_default();
+        let title = self
+            .conversations
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.title.clone())
+            .unwrap_or_default();
         self.renaming = Some(id);
         self.pending_rename = Some(title);
         cx.notify();
     }
 
     fn commit_rename(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.renaming.take() else { return };
+        let Some(id) = self.renaming.take() else {
+            return;
+        };
         let title = self.rename_input.read(cx).value().trim().to_string();
         cx.notify();
         if title.is_empty() {
             return;
         }
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.rename_ai_conversation(id, &title).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.rename_ai_conversation(id, &title)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -937,7 +1120,11 @@ impl AiChat {
 
     fn delete_conversation(&mut self, id: i64, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.delete_ai_conversation(id).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.delete_ai_conversation(id)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -961,16 +1148,25 @@ impl AiChat {
     // -----------------------------------------------------------------------
 
     fn usage_badge(&self) -> AnyElement {
-        let Some(u) = self.usage.as_ref() else { return div().into_any_element() };
+        let Some(u) = self.usage.as_ref() else {
+            return div().into_any_element();
+        };
         let mut tip = format!(
             "Tokens used in this project: {} in, {} out, {} requests",
             u.prompt_tokens, u.completion_tokens, u.requests
         );
         for m in &u.models {
-            tip.push_str(&format!("\n{} ({}): {} in, {} out, {} requests", m.model, m.provider, m.prompt_tokens, m.completion_tokens, m.requests));
+            tip.push_str(&format!(
+                "\n{} ({}): {} in, {} out, {} requests",
+                m.model, m.provider, m.prompt_tokens, m.completion_tokens, m.requests
+            ));
         }
         tip.push_str("\nReset under AI Assistant > Setup.");
-        let model = if self.cfg.model.is_empty() { String::new() } else { self.cfg.model.clone() };
+        let model = if self.cfg.model.is_empty() {
+            String::new()
+        } else {
+            self.cfg.model.clone()
+        };
         h_flex()
             .id("ai-usage")
             .flex_shrink_0()
@@ -983,12 +1179,26 @@ impl AiChat {
             .bg(c(theme::BG_2))
             .tooltip(ui::tip(tip))
             .child(ui::icon(IconName::Coins, 11., theme::CYAN))
-            .child(div().text_xs().whitespace_nowrap().text_color(c(theme::FG_DIM)).child(format!(
-                "↑{} ↓{}",
-                ai_ui::compact_num(u.prompt_tokens),
-                ai_ui::compact_num(u.completion_tokens)
-            )))
-            .when(!self.compact && !model.is_empty(), |el| el.child(div().text_xs().whitespace_nowrap().text_color(c(theme::FG_FAINT)).child(model)))
+            .child(
+                div()
+                    .text_xs()
+                    .whitespace_nowrap()
+                    .text_color(c(theme::FG_DIM))
+                    .child(format!(
+                        "↑{} ↓{}",
+                        ai_ui::compact_num(u.prompt_tokens),
+                        ai_ui::compact_num(u.completion_tokens)
+                    )),
+            )
+            .when(!self.compact && !model.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_xs()
+                        .whitespace_nowrap()
+                        .text_color(c(theme::FG_FAINT))
+                        .child(model),
+                )
+            })
             .into_any_element()
     }
 
@@ -999,49 +1209,115 @@ impl AiChat {
         let open = self.show_convs;
         ui::toolbar()
             .when(compact, |el| {
-                el.child(ui::icon(IconName::Sparkles, 14., theme::VIOLET)).child(
-                    h_flex()
-                        .id("ai-convs-toggle")
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .items_center()
-                        .cursor_pointer()
-                        .tooltip(ui::tip("Saved conversations"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_convs = !this.show_convs;
-                            if this.show_convs {
-                                this.reload_conversations(cx);
-                            }
-                            cx.notify();
-                        }))
-                        .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_sm().font_weight(FontWeight::SEMIBOLD).child(title.clone()))
-                        .child(ui::icon(if open { IconName::ChevronUp } else { IconName::ChevronDown }, 12., theme::FG_DIM)),
-                )
+                el.child(ui::icon(IconName::Sparkles, 14., theme::VIOLET))
+                    .child(
+                        h_flex()
+                            .id("ai-convs-toggle")
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .items_center()
+                            .cursor_pointer()
+                            .tooltip(ui::tip("Saved conversations"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_convs = !this.show_convs;
+                                if this.show_convs {
+                                    this.reload_conversations(cx);
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title.clone()),
+                            )
+                            .child(ui::icon(
+                                if open {
+                                    IconName::ChevronUp
+                                } else {
+                                    IconName::ChevronDown
+                                },
+                                12.,
+                                theme::FG_DIM,
+                            )),
+                    )
             })
             .when(!compact, |el| {
-                el.child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
+                el.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
             })
-            .child(ui::switch_chip("ai-agent", IconName::Bot, "Agent", self.agent_mode, theme::VIOLET).tooltip(ui::tip("Let the model call Corvid's tools and MCP servers")).on_click(
-                cx.listener(|this, _, _, cx| {
+            .child(
+                ui::switch_chip(
+                    "ai-agent",
+                    IconName::Bot,
+                    "Agent",
+                    self.agent_mode,
+                    theme::VIOLET,
+                )
+                .tooltip(ui::tip("Let the model call Corvid's tools and MCP servers"))
+                .on_click(cx.listener(|this, _, _, cx| {
                     if !this.active() {
                         this.agent_mode = !this.agent_mode;
                         cx.notify();
                     }
-                }),
-            ))
+                })),
+            )
             .when(!compact && self.agent_mode, |el| {
-                el.child(ui::switch_chip("ai-auto", IconName::ShieldCheck, "Auto-run read-only", self.auto_read_only, theme::OK).on_click(cx.listener(|this, _, _, cx| {
-                    this.auto_read_only = !this.auto_read_only;
-                    this.advance(cx);
-                    cx.notify();
-                })))
-                .when_some(self.catalogue.as_ref(), |el, cat| el.child(ui::caption(format!("{} tools", cat.tools.len()))))
+                el.child(
+                    ui::switch_chip(
+                        "ai-auto",
+                        IconName::ShieldCheck,
+                        "Auto-run read-only",
+                        self.auto_read_only,
+                        theme::OK,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.auto_read_only = !this.auto_read_only;
+                        this.advance(cx);
+                        cx.notify();
+                    })),
+                )
+                .when_some(self.catalogue.as_ref(), |el, cat| {
+                    el.child(ui::caption(format!("{} tools", cat.tools.len())))
+                })
             })
             .child(self.usage_badge())
-            .child(ui::icon_button("ai-new", IconName::MessageSquarePlus, "New conversation", None).disabled(locked).on_click(cx.listener(|this, _, _, cx| this.new_conversation(cx))))
+            .child(
+                ui::icon_button(
+                    "ai-new",
+                    IconName::MessageSquarePlus,
+                    "New conversation",
+                    None,
+                )
+                .disabled(locked)
+                .on_click(cx.listener(|this, _, _, cx| this.new_conversation(cx))),
+            )
             .when(compact, |el| {
-                el.child(ui::icon_button("ai-close", IconName::X, "Close the AI panel", Some("Ctrl J")).on_click(|_, window, cx| window.dispatch_action(Box::new(ai_ui::ToggleAiDrawer), cx)))
+                el.child(
+                    ui::icon_button(
+                        "ai-close",
+                        IconName::X,
+                        "Close the AI panel",
+                        Some("Ctrl J"),
+                    )
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(ai_ui::ToggleAiDrawer), cx)
+                    }),
+                )
             })
     }
 
@@ -1104,7 +1380,11 @@ impl AiChat {
 
     fn bubble(&self, ix: usize, m: &ChatMsg, cx: &mut Context<Self>) -> impl IntoElement {
         let user = m.role == "user";
-        let (label, color, name) = if user { ("You", theme::ACCENT, IconName::User) } else { ("Assistant", theme::VIOLET, IconName::Sparkles) };
+        let (label, color, name) = if user {
+            ("You", theme::ACCENT, IconName::User)
+        } else {
+            ("Assistant", theme::VIOLET, IconName::Sparkles)
+        };
         let text = m.content.clone();
         let copied = self.copied == Some(ix);
         let streaming = self.stream_ix == Some(ix);
@@ -1130,19 +1410,33 @@ impl AiChat {
                             .gap_2()
                             .items_center()
                             .when(self.compact, |el| el.child(ui::icon(name, 12., color)))
-                            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(c(color)).child(label))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(color))
+                                    .child(label),
+                            )
                             .child(ui::caption(m.at.clone()))
-                            .when(streaming, |el| el.child(ui::icon(IconName::LoaderCircle, 12., theme::VIOLET)))
+                            .when(streaming, |el| {
+                                el.child(ui::icon(IconName::LoaderCircle, 12., theme::VIOLET))
+                            })
                             .child(div().flex_1())
                             .when(!user && !streaming, |el| {
                                 el.child(
                                     Button::new(("copy-msg", ix))
-                                        .icon(if copied { IconName::Check } else { IconName::Copy })
+                                        .icon(if copied {
+                                            IconName::Check
+                                        } else {
+                                            IconName::Copy
+                                        })
                                         .label(if copied { "Copied" } else { "Copy" })
                                         .ghost()
                                         .xsmall()
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                text.clone(),
+                                            ));
                                             this.copied = Some(ix);
                                             cx.notify();
                                         })),
@@ -1155,10 +1449,25 @@ impl AiChat {
                                 .gap_1()
                                 .items_center()
                                 .child(ui::icon(IconName::Paperclip, 11., theme::VIOLET))
-                                .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_xs().text_color(c(theme::FG_DIM)).child(a)),
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_xs()
+                                        .text_color(c(theme::FG_DIM))
+                                        .child(a),
+                                ),
                         )
                     })
-                    .child(div().text_sm().text_color(c(theme::FG)).child(if streaming && m.content.is_empty() { "…".to_string() } else { m.content.clone() })),
+                    .child(div().text_sm().text_color(c(theme::FG)).child(
+                        if streaming && m.content.is_empty() {
+                            "…".to_string()
+                        } else {
+                            m.content.clone()
+                        },
+                    )),
             )
     }
 
@@ -1194,8 +1503,22 @@ impl AiChat {
             .items_start()
             .border_b_1()
             .border_color(c(theme::LINE_SOFT))
-            .when(needs, |el| el.bg(ca(theme::WARN, 0.05)).border_l_2().border_color(c(theme::WARN)))
-            .when(!self.compact, |el| el.child(ui::icon_box(if builtin { IconName::Wrench } else { IconName::Server }, if builtin { theme::ACCENT } else { theme::CYAN }, 28.)))
+            .when(needs, |el| {
+                el.bg(ca(theme::WARN, 0.05))
+                    .border_l_2()
+                    .border_color(c(theme::WARN))
+            })
+            .when(!self.compact, |el| {
+                el.child(ui::icon_box(
+                    if builtin {
+                        IconName::Wrench
+                    } else {
+                        IconName::Server
+                    },
+                    if builtin { theme::ACCENT } else { theme::CYAN },
+                    28.,
+                ))
+            })
             .child(
                 v_flex()
                     .flex_1()
@@ -1207,29 +1530,60 @@ impl AiChat {
                             .flex_wrap()
                             .gap_2()
                             .items_center()
-                            .child(div().text_xs().text_color(c(theme::FG_FAINT)).child(t.server.clone()))
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t.tool.clone()))
-                            .child(if t.read_only { ui::tag("read-only", c(theme::OK)) } else { ui::tag("acts", c(theme::WARN)) })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c(theme::FG_FAINT))
+                                    .child(t.server.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(t.tool.clone()),
+                            )
+                            .child(if t.read_only {
+                                ui::tag("read-only", c(theme::OK))
+                            } else {
+                                ui::tag("acts", c(theme::WARN))
+                            })
                             .child(ui::tag(state_label, c(state_color)))
-                            .when(t.state == CardState::Running, |el| el.child(ui::icon(IconName::LoaderCircle, 13., theme::CYAN)))
+                            .when(t.state == CardState::Running, |el| {
+                                el.child(ui::icon(IconName::LoaderCircle, 13., theme::CYAN))
+                            })
                             .child(div().flex_1())
                             .when(needs, |el| {
-                                el.child(Button::new(("tool-approve", ix)).primary().xsmall().icon(IconName::Check).label("Approve").on_click(cx.listener(move |this, _, _, cx| this.approve(ix, cx))))
-                                    .child(
-                                        Button::new(("tool-deny", ix))
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::X)
-                                            .label("Deny")
-                                            .on_click(cx.listener(move |this, _, _, cx| this.deny(ix, "The operator denied this tool call.", cx))),
-                                    )
+                                el.child(
+                                    Button::new(("tool-approve", ix))
+                                        .primary()
+                                        .xsmall()
+                                        .icon(IconName::Check)
+                                        .label("Approve")
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| this.approve(ix, cx)),
+                                        ),
+                                )
+                                .child(
+                                    Button::new(("tool-deny", ix))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::X)
+                                        .label("Deny")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.deny(ix, "The operator denied this tool call.", cx)
+                                        })),
+                                )
                             })
                             .when(result.is_some(), |el| {
                                 el.child(
                                     Button::new(("tool-expand", ix))
                                         .ghost()
                                         .xsmall()
-                                        .icon(if expanded { IconName::ChevronUp } else { IconName::ChevronDown })
+                                        .icon(if expanded {
+                                            IconName::ChevronUp
+                                        } else {
+                                            IconName::ChevronDown
+                                        })
                                         .label(if expanded { "Hide result" } else { "Result" })
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(card) = this.card_mut(ix) {
@@ -1316,19 +1670,21 @@ impl AiChat {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .when(empty, |d| d.child(self.starters(ready, cx)))
-            .children(msgs.iter().enumerate().map(|(i, e)| match e {
-                Entry::Msg(m) => self.bubble(i, m, cx).into_any_element(),
-                Entry::Tool(t) => self.tool_card(i, t, cx).into_any_element(),
-                Entry::Note(n) => h_flex()
-                    .px(px(pad))
-                    .py_2()
-                    .gap_2()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(c(theme::LINE_SOFT))
-                    .child(ui::icon(IconName::Info, 12., theme::FG_FAINT))
-                    .child(ui::caption(n.clone()))
-                    .into_any_element(),
+            .children(msgs.iter().enumerate().map(|(i, e)| {
+                match e {
+                    Entry::Msg(m) => self.bubble(i, m, cx).into_any_element(),
+                    Entry::Tool(t) => self.tool_card(i, t, cx).into_any_element(),
+                    Entry::Note(n) => h_flex()
+                        .px(px(pad))
+                        .py_2()
+                        .gap_2()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(c(theme::LINE_SOFT))
+                        .child(ui::icon(IconName::Info, 12., theme::FG_FAINT))
+                        .child(ui::caption(n.clone()))
+                        .into_any_element(),
+                }
             }))
             .when(self.busy && self.stream_ix.is_none(), |d| {
                 d.child(
@@ -1339,7 +1695,13 @@ impl AiChat {
                         .items_center()
                         .bg(c(theme::BG_1))
                         .child(ui::icon(IconName::LoaderCircle, 14., theme::VIOLET))
-                        .child(div().text_sm().text_color(c(theme::FG_DIM)).child(if self.catalogue.is_none() && self.agent_mode { "Connecting tools and thinking…" } else { "Thinking…" })),
+                        .child(div().text_sm().text_color(c(theme::FG_DIM)).child(
+                            if self.catalogue.is_none() && self.agent_mode {
+                                "Connecting tools and thinking…"
+                            } else {
+                                "Thinking…"
+                            },
+                        )),
                 )
             })
     }
@@ -1351,17 +1713,47 @@ impl AiChat {
             .py_2()
             .gap_2()
             .items_center()
-            .bg(if waiting > 0 { ca(theme::WARN, 0.08) } else { c(theme::BG_1) })
+            .bg(if waiting > 0 {
+                ca(theme::WARN, 0.08)
+            } else {
+                c(theme::BG_1)
+            })
             .border_t_1()
-            .border_color(c(if waiting > 0 { theme::WARN } else { theme::LINE }))
-            .child(ui::icon(if waiting > 0 { IconName::Hand } else { IconName::Bot }, 13., if waiting > 0 { theme::WARN } else { theme::VIOLET }))
+            .border_color(c(if waiting > 0 {
+                theme::WARN
+            } else {
+                theme::LINE
+            }))
+            .child(ui::icon(
+                if waiting > 0 {
+                    IconName::Hand
+                } else {
+                    IconName::Bot
+                },
+                13.,
+                if waiting > 0 {
+                    theme::WARN
+                } else {
+                    theme::VIOLET
+                },
+            ))
             .child(div().flex_1().min_w_0().text_sm().child(if waiting > 0 {
-                format!("{waiting} tool call{} waiting for your approval", if waiting == 1 { "" } else { "s" })
+                format!(
+                    "{waiting} tool call{} waiting for your approval",
+                    if waiting == 1 { "" } else { "s" }
+                )
             } else {
                 format!("Agent working · turn {} of {MAX_STEPS}", self.steps)
             }))
             .when(waiting > 1, |el| {
-                el.child(Button::new("ai-approve-all").primary().small().icon(IconName::ListChecks).label("Approve all").on_click(cx.listener(|this, _, _, cx| this.approve_all(cx))))
+                el.child(
+                    Button::new("ai-approve-all")
+                        .primary()
+                        .small()
+                        .icon(IconName::ListChecks)
+                        .label("Approve all")
+                        .on_click(cx.listener(|this, _, _, cx| this.approve_all(cx))),
+                )
             })
     }
 
@@ -1375,9 +1767,36 @@ impl AiChat {
             .border_1()
             .border_color(ca(theme::VIOLET, 0.4))
             .child(ui::icon(IconName::Paperclip, 11., theme::VIOLET))
-            .child(div().flex_shrink_0().text_xs().text_color(c(theme::FG_DIM)).child(if a.auto { "Attached (selection):" } else { "Attached:" }))
-            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_xs().text_color(c(theme::FG)).child(a.label.clone()))
-            .child(Button::new("ai-detach").icon(IconName::X).ghost().xsmall().tooltip("Send without this request").on_click(cx.listener(|this, _, _, cx| this.detach(cx))))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(c(theme::FG_DIM))
+                    .child(if a.auto {
+                        "Attached (selection):"
+                    } else {
+                        "Attached:"
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_xs()
+                    .text_color(c(theme::FG))
+                    .child(a.label.clone()),
+            )
+            .child(
+                Button::new("ai-detach")
+                    .icon(IconName::X)
+                    .ghost()
+                    .xsmall()
+                    .tooltip("Send without this request")
+                    .on_click(cx.listener(|this, _, _, cx| this.detach(cx))),
+            )
     }
 
     fn composer(&self, ready: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1450,7 +1869,11 @@ impl Render for AiChat {
             self.approve_all(cx);
         }
         let list_view = self.compact && self.show_convs;
-        let body = if list_view { self.conv_list(cx).into_any_element() } else { self.transcript_view(ready, cx).into_any_element() };
+        let body = if list_view {
+            self.conv_list(cx).into_any_element()
+        } else {
+            self.transcript_view(ready, cx).into_any_element()
+        };
         let main = v_flex()
             .size_full()
             .min_h_0()
@@ -1458,7 +1881,10 @@ impl Render for AiChat {
             .child(self.header(cx))
             .child(ui::error_banner(&self.error))
             .child(body)
-            .when(!list_view && self.agent_mode && self.active() && self.stream_ix.is_none(), |el| el.child(self.agent_bar(cx)))
+            .when(
+                !list_view && self.agent_mode && self.active() && self.stream_ix.is_none(),
+                |el| el.child(self.agent_bar(cx)),
+            )
             .when(!list_view, |el| el.child(self.composer(ready, cx)));
         if self.compact {
             return main.into_any_element();
@@ -1466,7 +1892,16 @@ impl Render for AiChat {
         h_flex()
             .size_full()
             .items_stretch()
-            .child(v_flex().w(px(250.)).h_full().flex_shrink_0().bg(c(theme::BG_1)).border_r_1().border_color(c(theme::LINE)).child(self.conv_list(cx)))
+            .child(
+                v_flex()
+                    .w(px(250.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .bg(c(theme::BG_1))
+                    .border_r_1()
+                    .border_color(c(theme::LINE))
+                    .child(self.conv_list(cx)),
+            )
             .child(div().flex_1().min_w_0().h_full().child(main))
             .into_any_element()
     }
@@ -1477,8 +1912,14 @@ fn chat_messages(items: &[AgentItem]) -> Vec<AiMessage> {
     items
         .iter()
         .filter_map(|it| match it {
-            AgentItem::User(t) => Some(AiMessage { role: "user".into(), content: t.clone() }),
-            AgentItem::Assistant { text, .. } if !text.trim().is_empty() => Some(AiMessage { role: "assistant".into(), content: text.clone() }),
+            AgentItem::User(t) => Some(AiMessage {
+                role: "user".into(),
+                content: t.clone(),
+            }),
+            AgentItem::Assistant { text, .. } if !text.trim().is_empty() => Some(AiMessage {
+                role: "assistant".into(),
+                content: text.clone(),
+            }),
             _ => None,
         })
         .collect()
@@ -1486,7 +1927,11 @@ fn chat_messages(items: &[AgentItem]) -> Vec<AiMessage> {
 
 /// A conversation title from its first message.
 fn title_from(text: &str) -> String {
-    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("New conversation").trim();
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("New conversation")
+        .trim();
     if line.chars().count() <= 60 {
         return line.to_string();
     }
@@ -1498,7 +1943,10 @@ fn title_from(text: &str) -> String {
 fn split_attachment(stored: &str) -> (String, Option<String>) {
     match stored.split_once(ATTACH_MARK) {
         Some((shown, rest)) => {
-            let label = rest.split_once("]").map(|(l, _)| l.trim().to_string()).filter(|l| !l.is_empty());
+            let label = rest
+                .split_once("]")
+                .map(|(l, _)| l.trim().to_string())
+                .filter(|l| !l.is_empty());
             (shown.to_string(), label)
         }
         None => (stored.to_string(), None),
@@ -1508,21 +1956,34 @@ fn split_attachment(stored: &str) -> (String, Option<String>) {
 /// The context text for an attachment: the stored request and response (or the
 /// raw text), clipped, redacted per config and fenced as untrusted data.
 /// Starts with the attachment label and `]`, after [`ATTACH_MARK`].
-async fn attachment_context(svc: &Service, cfg: &AiConfig, a: &Attachment) -> Result<String, String> {
+async fn attachment_context(
+    svc: &Service,
+    cfg: &AiConfig,
+    a: &Attachment,
+) -> Result<String, String> {
     let mut out = format!("{}]\n", a.label);
     match a.request_id {
         Some(id) => {
             let p = svc.project().await.map_err(|e| e.to_string())?;
-            let req = p.request(id).await.map_err(|e| e.to_string())?.ok_or_else(|| format!("request {id} no longer exists"))?;
+            let req = p
+                .request(id)
+                .await
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("request {id} no longer exists"))?;
             let req_raw = p.raw(req.raw_id).await.map_err(|e| e.to_string())?;
             let scheme = if req.is_tls { "https" } else { "http" };
-            out.push_str(&format!("Target: {scheme}://{}:{}\n\nRequest:\n", req.host, req.port));
+            out.push_str(&format!(
+                "Target: {scheme}://{}:{}\n\nRequest:\n",
+                req.host, req.port
+            ));
             out.push_str(&cfg.untrusted(&format!("request-{id}"), &clip_http(&req_raw, 8 * 1024)));
             match &req.response {
                 Some(r) => {
                     let resp_raw = p.raw(r.raw_id).await.map_err(|e| e.to_string())?;
                     out.push_str("\n\nResponse:\n");
-                    out.push_str(&cfg.untrusted(&format!("response-{id}"), &clip_http(&resp_raw, 8 * 1024)));
+                    out.push_str(
+                        &cfg.untrusted(&format!("response-{id}"), &clip_http(&resp_raw, 8 * 1024)),
+                    );
                 }
                 None => out.push_str("\n\n(no response captured)"),
             }

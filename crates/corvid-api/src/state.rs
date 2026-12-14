@@ -22,7 +22,10 @@ pub fn svc(e: corvid_service::Error) -> async_graphql::Error {
     match e {
         E::Httpql(_) => async_graphql::Error::new("Invalid HTTPQL query"),
         E::NoProject => async_graphql::Error::new("No project selected").extend_with(|_, ex| {
-            ex.set("CAIDO", async_graphql::value!({ "code": "PROJECT", "reason": "NOT_SELECTED" }))
+            ex.set(
+                "CAIDO",
+                async_graphql::value!({ "code": "PROJECT", "reason": "NOT_SELECTED" }),
+            )
         }),
         E::UnknownId(id) => async_graphql::Error::new(format!("Unknown id {id}")),
         E::Store(e) => db(e),
@@ -36,8 +39,12 @@ pub fn state<'a>(ctx: &Context<'a>) -> &'a ApiState {
 
 pub async fn project(ctx: &Context<'_>) -> Result<Arc<Project>> {
     state(ctx).workspace.current().await.ok_or_else(|| {
-        async_graphql::Error::new("No project selected")
-            .extend_with(|_, e| e.set("CAIDO", async_graphql::value!({ "code": "PROJECT", "reason": "NOT_SELECTED" })))
+        async_graphql::Error::new("No project selected").extend_with(|_, e| {
+            e.set(
+                "CAIDO",
+                async_graphql::value!({ "code": "PROJECT", "reason": "NOT_SELECTED" }),
+            )
+        })
     })
 }
 

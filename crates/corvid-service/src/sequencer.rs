@@ -73,7 +73,11 @@ fn shannon_bits(counts: &HashMap<u8, usize>, total: usize) -> f64 {
 
 /// Analyse a set of tokens. Empty tokens are ignored.
 pub fn analyze(tokens: &[String]) -> SequencerReport {
-    let tokens: Vec<&str> = tokens.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).collect();
+    let tokens: Vec<&str> = tokens
+        .iter()
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty())
+        .collect();
     let sample_count = tokens.len();
     if sample_count == 0 {
         return SequencerReport {
@@ -120,7 +124,11 @@ pub fn analyze(tokens: &[String]) -> SequencerReport {
         }
         let entropy_bits = shannon_bits(&counts, sample_count);
         total_entropy_bits += entropy_bits;
-        positions.push(PositionStat { index: i, distinct: counts.len(), entropy_bits });
+        positions.push(PositionStat {
+            index: i,
+            distinct: counts.len(),
+            entropy_bits,
+        });
     }
 
     let verdict = verdict(sample_count, distinct_tokens, min_len, &positions);
@@ -138,7 +146,12 @@ pub fn analyze(tokens: &[String]) -> SequencerReport {
     }
 }
 
-fn verdict(sample_count: usize, distinct_tokens: usize, min_len: usize, positions: &[PositionStat]) -> Verdict {
+fn verdict(
+    sample_count: usize,
+    distinct_tokens: usize,
+    min_len: usize,
+    positions: &[PositionStat],
+) -> Verdict {
     if sample_count < 8 || min_len == 0 {
         return Verdict::Insufficient;
     }
@@ -149,7 +162,8 @@ fn verdict(sample_count: usize, distinct_tokens: usize, min_len: usize, position
     }
     // Mean per-position entropy, normalised against the sample ceiling log2(n).
     let ceiling = (sample_count as f64).log2().max(1.0);
-    let mean_pos = positions.iter().map(|p| p.entropy_bits).sum::<f64>() / positions.len().max(1) as f64;
+    let mean_pos =
+        positions.iter().map(|p| p.entropy_bits).sum::<f64>() / positions.len().max(1) as f64;
     let ratio = mean_pos / ceiling;
     if ratio < 0.5 {
         Verdict::Weak
@@ -195,7 +209,12 @@ mod tests {
 
     #[test]
     fn whitespace_and_blank_lines_ignored() {
-        let tokens = vec!["  abc  ".to_string(), "".to_string(), "   ".to_string(), "def".to_string()];
+        let tokens = vec![
+            "  abc  ".to_string(),
+            "".to_string(),
+            "   ".to_string(),
+            "def".to_string(),
+        ];
         let r = analyze(&tokens);
         assert_eq!(r.sample_count, 2); // only abc, def
         assert_eq!(r.min_len, 3);

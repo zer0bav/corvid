@@ -106,7 +106,10 @@ impl Workspace {
     }
 
     pub async fn plugin_package(&self, id: i64) -> Result<Option<PluginPackageRow>> {
-        let row = sqlx::query("SELECT * FROM plugin_packages WHERE id = ?").bind(id).fetch_optional(&self.pool).await?;
+        let row = sqlx::query("SELECT * FROM plugin_packages WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
         Ok(row.as_ref().map(package_from_row))
     }
 
@@ -119,17 +122,21 @@ impl Workspace {
     }
 
     pub async fn plugin(&self, id: i64) -> Result<Option<PluginRow>> {
-        let row = sqlx::query("SELECT * FROM plugins WHERE id = ?").bind(id).fetch_optional(&self.pool).await?;
+        let row = sqlx::query("SELECT * FROM plugins WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
         Ok(row.as_ref().map(plugin_from_row))
     }
 
     /// Install a package and its plugins atomically. Fails if the manifest id is already installed.
     pub async fn install_plugin_package(&self, pkg: &NewPluginPackage) -> Result<PluginPackageRow> {
         let mut tx = self.pool.begin().await?;
-        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM plugin_packages WHERE manifest_id = ?")
-            .bind(&pkg.manifest_id)
-            .fetch_one(&mut *tx)
-            .await?;
+        let exists: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM plugin_packages WHERE manifest_id = ?")
+                .bind(&pkg.manifest_id)
+                .fetch_one(&mut *tx)
+                .await?;
         if exists > 0 {
             return Err(Error::Conflict("plugin package already installed".into()));
         }
@@ -189,7 +196,11 @@ impl Workspace {
 
     /// Uninstall a package (and its plugins, via ON DELETE CASCADE). Returns true if it existed.
     pub async fn delete_plugin_package(&self, id: i64) -> Result<bool> {
-        let n = sqlx::query("DELETE FROM plugin_packages WHERE id = ?").bind(id).execute(&self.pool).await?.rows_affected();
+        let n = sqlx::query("DELETE FROM plugin_packages WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
         Ok(n > 0)
     }
 }

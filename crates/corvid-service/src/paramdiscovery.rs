@@ -42,12 +42,19 @@ struct Probe {
 impl Service {
     /// Send a raw request to `target` WITHOUT storing it. Used for high-volume probing.
     async fn probe_once(&self, target: &Target, sni: Option<&str>, raw: &[u8]) -> Result<Probe> {
-        let method = http::parse_head(raw).map(|h| h.method().to_string()).unwrap_or_else(|| "GET".into());
+        let method = http::parse_head(raw)
+            .map(|h| h.method().to_string())
+            .unwrap_or_else(|| "GET".into());
         let mut up = Upstream::with_route(target.clone(), self.proxy.upstream_proxy());
         up.sni = sni.map(str::to_string);
-        let resp = up.send(&method, raw).await.map_err(|e| Error::Upstream(e.to_string()))?;
+        let resp = up
+            .send(&method, raw)
+            .await
+            .map_err(|e| Error::Upstream(e.to_string()))?;
         let body = resp.raw.to_vec();
-        let status = http::parse_head(&body).map(|h| h.status()).unwrap_or(resp.status);
+        let status = http::parse_head(&body)
+            .map(|h| h.status())
+            .unwrap_or(resp.status);
         Ok(Probe { status, body })
     }
 
@@ -55,9 +62,19 @@ impl Service {
     /// request target and look for a reflected marker or a changed response.
     ///
     /// `raw` is the full base request. `candidates` are parameter names to try.
-    pub async fn discover_params(&self, conn: &Connection, raw: &[u8], candidates: &[String]) -> Result<ParamReport> {
-        let target = Target { host: conn.host.clone(), port: conn.port, tls: conn.is_tls };
-        let head = http::parse_head(raw).ok_or_else(|| Error::Invalid("the request has no request line".into()))?;
+    pub async fn discover_params(
+        &self,
+        conn: &Connection,
+        raw: &[u8],
+        candidates: &[String],
+    ) -> Result<ParamReport> {
+        let target = Target {
+            host: conn.host.clone(),
+            port: conn.port,
+            tls: conn.is_tls,
+        };
+        let head = http::parse_head(raw)
+            .ok_or_else(|| Error::Invalid("the request has no request line".into()))?;
         let base_target = head.target().to_string();
 
         let baseline = self.probe_once(&target, conn.sni.as_deref(), raw).await?;
@@ -75,7 +92,12 @@ impl Service {
             let probed_target = add_query_param(&base_target, name, &marker);
             let probe_raw = h1::with_target(raw, &probed_target);
             let probe_raw = http::fix_content_length(&probe_raw);
-            let Ok(p) = self.probe_once(&target, conn.sni.as_deref(), &probe_raw).await else { continue };
+            let Ok(p) = self
+                .probe_once(&target, conn.sni.as_deref(), &probe_raw)
+                .await
+            else {
+                continue;
+            };
 
             let reflected = find_marker(&p.body, marker.as_bytes());
             let status_changed = p.status != baseline.status;
@@ -98,7 +120,12 @@ impl Service {
         // Most interesting first: reflected, then status change, then length change.
         hits.sort_by_key(|h| (!h.reflected, !h.status_changed, !h.length_changed));
 
-        Ok(ParamReport { baseline_status: baseline.status, baseline_length, tested, hits })
+        Ok(ParamReport {
+            baseline_status: baseline.status,
+            baseline_length,
+            tested,
+            hits,
+        })
     }
 }
 
@@ -138,7 +165,10 @@ mod tests {
         assert_eq!(add_query_param("/a", "x", "1"), "/a?x=1");
         assert_eq!(add_query_param("/a?b=2", "x", "1"), "/a?b=2&x=1");
         assert_eq!(add_query_param("/a#f", "x", "1"), "/a?x=1#f");
-        assert_eq!(add_query_param("http://h/a?b=2", "x", "1"), "http://h/a?b=2&x=1");
+        assert_eq!(
+            add_query_param("http://h/a?b=2", "x", "1"),
+            "http://h/a?b=2&x=1"
+        );
     }
 
     #[test]

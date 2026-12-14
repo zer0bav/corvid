@@ -1,13 +1,13 @@
 //! GraphQL API (upstream-compatible subset, see `spec/compat.md`) and HTTP routes.
 
 mod auth;
-pub mod mcp;
-mod services;
 mod errors;
+pub mod mcp;
 mod projects;
 mod requests;
 mod runtime;
 mod scalars;
+mod services;
 mod state;
 
 use std::net::SocketAddr;
@@ -16,39 +16,57 @@ use std::sync::Arc;
 use async_graphql::http::GraphiQLSource;
 use async_graphql::{MergedObject, MergedSubscription, Schema};
 use async_graphql_axum::{GraphQLProtocol, GraphQLRequest, GraphQLResponse, GraphQLWebSocket};
+use axum::body::Bytes;
 use axum::extract::{FromRequestParts, State, WebSocketUpgrade};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
-use axum::body::Bytes;
 use axum::Router;
+use corvid_proxy::{ApiHandler, BoxIo};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::service::TowerToHyperService;
-use corvid_proxy::{ApiHandler, BoxIo};
 
 pub use auth::{Authed, ClientPeer, RequestToken};
 pub use state::ApiState;
 
 #[derive(MergedObject, Default)]
 #[graphql(name = "QueryRoot")]
-pub struct QueryRoot(requests::RequestsQuery, projects::ProjectsQuery, runtime::RuntimeQuery, services::ServicesQuery);
+pub struct QueryRoot(
+    requests::RequestsQuery,
+    projects::ProjectsQuery,
+    runtime::RuntimeQuery,
+    services::ServicesQuery,
+);
 
 #[derive(MergedObject, Default)]
 #[graphql(name = "MutationRoot")]
-pub struct MutationRoot(requests::RequestsMutation, projects::ProjectsMutation, auth::AuthMutation, services::ServicesMutation);
+pub struct MutationRoot(
+    requests::RequestsMutation,
+    projects::ProjectsMutation,
+    auth::AuthMutation,
+    services::ServicesMutation,
+);
 
 #[derive(MergedSubscription, Default)]
 #[graphql(name = "SubscriptionRoot")]
-pub struct SubscriptionRoot(requests::RequestsSubscription, auth::AuthSubscription, services::AiSubscription);
+pub struct SubscriptionRoot(
+    requests::RequestsSubscription,
+    auth::AuthSubscription,
+    services::AiSubscription,
+);
 
 pub type ApiSchema = Schema<QueryRoot, MutationRoot, SubscriptionRoot>;
 
 pub fn schema(state: Arc<ApiState>) -> ApiSchema {
-    Schema::build(QueryRoot::default(), MutationRoot::default(), SubscriptionRoot::default())
-        .data(state)
-        .extension(auth::AuthGuard)
-        .limit_depth(32)
-        .finish()
+    Schema::build(
+        QueryRoot::default(),
+        MutationRoot::default(),
+        SubscriptionRoot::default(),
+    )
+    .data(state)
+    .extension(auth::AuthGuard)
+    .limit_depth(32)
+    .finish()
 }
 
 #[derive(Clone)]
@@ -64,7 +82,11 @@ pub struct ApiOptions {
 }
 
 pub fn router(api: Arc<ApiState>, opts: ApiOptions) -> Router {
-    let st = AppState { schema: schema(api.clone()), api, require_auth: opts.require_auth };
+    let st = AppState {
+        schema: schema(api.clone()),
+        api,
+        require_auth: opts.require_auth,
+    };
     // The API itself: only same-origin (or Origin-less, e.g. CLI) callers.
     let api_routes = Router::new()
         .route("/graphql", get(graphiql).post(graphql))
@@ -88,7 +110,10 @@ fn bearer(headers: &HeaderMap) -> Option<String> {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(str::to_string)
@@ -126,7 +151,11 @@ async fn graphql(
     req: GraphQLRequest,
 ) -> GraphQLResponse {
     let a = authed(&st, &headers).await;
-    let req = req.into_inner().data(a).data(peer_of(peer)).data(RequestToken(bearer(&headers)));
+    let req = req
+        .into_inner()
+        .data(a)
+        .data(peer_of(peer))
+        .data(RequestToken(bearer(&headers)));
     st.schema.execute(req).await.into()
 }
 
@@ -157,7 +186,8 @@ async fn graphql_ws(
                         data.insert(RequestToken((!token.is_empty()).then_some(token)));
                         return Ok(data);
                     }
-                    let ok = !token.is_empty() && st.api.workspace.token_valid(&token).await.unwrap_or(false);
+                    let ok = !token.is_empty()
+                        && st.api.workspace.token_valid(&token).await.unwrap_or(false);
                     data.insert(Authed(ok));
                     data.insert(RequestToken((!token.is_empty()).then_some(token)));
                     Ok(data)
@@ -168,19 +198,36 @@ async fn graphql_ws(
 }
 
 async fn graphiql() -> impl IntoResponse {
-    Html(GraphiQLSource::build().endpoint("/graphql").subscription_endpoint("/ws/graphql").finish())
+    Html(
+        GraphiQLSource::build()
+            .endpoint("/graphql")
+            .subscription_endpoint("/ws/graphql")
+            .finish(),
+    )
 }
 
 async fn ca_pem(State(st): State<AppState>) -> impl IntoResponse {
     (
-        [(header::CONTENT_TYPE, "application/x-pem-file"), (header::CONTENT_DISPOSITION, "attachment; filename=\"corvid-ca.crt\"")],
+        [
+            (header::CONTENT_TYPE, "application/x-pem-file"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"corvid-ca.crt\"",
+            ),
+        ],
         st.api.proxy.ca.cert_pem().to_string(),
     )
 }
 
 async fn ca_der(State(st): State<AppState>) -> impl IntoResponse {
     (
-        [(header::CONTENT_TYPE, "application/x-x509-ca-cert"), (header::CONTENT_DISPOSITION, "attachment; filename=\"corvid-ca.der\"")],
+        [
+            (header::CONTENT_TYPE, "application/x-x509-ca-cert"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"corvid-ca.der\"",
+            ),
+        ],
         st.api.proxy.ca.cert_der().to_vec(),
     )
 }
@@ -190,7 +237,10 @@ async fn ca_der(State(st): State<AppState>) -> impl IntoResponse {
 /// The files are attacker-influenced content served from the UI's own origin, so
 /// they are sandboxed (no script access to the origin), never MIME-sniffed, and only
 /// shown inline for passive types.
-async fn hosted_file(State(st): State<AppState>, axum::extract::Path(name): axum::extract::Path<String>) -> Response {
+async fn hosted_file(
+    State(st): State<AppState>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Response {
     match st.api.service.hosted_file_content(&name).await {
         Ok(Some(bytes)) => {
             let mime = mime_guess::from_path(&name).first_or_octet_stream();
@@ -198,7 +248,15 @@ async fn hosted_file(State(st): State<AppState>, axum::extract::Path(name): axum
                 (header::CONTENT_TYPE, mime.as_ref().to_string()),
                 (header::CONTENT_SECURITY_POLICY, "sandbox".to_string()),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-                (header::CONTENT_DISPOSITION, if inline_safe(mime.essence_str()) { "inline" } else { "attachment" }.to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    if inline_safe(mime.essence_str()) {
+                        "inline"
+                    } else {
+                        "attachment"
+                    }
+                    .to_string(),
+                ),
             ];
             (headers, bytes).into_response()
         }
@@ -208,8 +266,17 @@ async fn hosted_file(State(st): State<AppState>, axum::extract::Path(name): axum
 
 /// Types a browser renders without running script (SVG and HTML are not among them).
 fn inline_safe(mime: &str) -> bool {
-    matches!(mime, "text/plain" | "text/csv" | "application/json" | "application/pdf" | "image/png" | "image/jpeg" | "image/gif" | "image/webp")
-        || mime.starts_with("audio/")
+    matches!(
+        mime,
+        "text/plain"
+            | "text/csv"
+            | "application/json"
+            | "application/pdf"
+            | "image/png"
+            | "image/jpeg"
+            | "image/gif"
+            | "image/webp"
+    ) || mime.starts_with("audio/")
         || mime.starts_with("video/")
 }
 
@@ -226,20 +293,39 @@ async fn csrf_check(req: axum::extract::Request, next: axum::middleware::Next) -
         return (StatusCode::FORBIDDEN, "Origin not allowed").into_response();
     }
     if req.method() == axum::http::Method::POST && !preflighted_post(req.headers()) {
-        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "Content-Type must be application/json").into_response();
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Content-Type must be application/json",
+        )
+            .into_response();
     }
     next.run(req).await
 }
 
 fn origin_allowed(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get(header::ORIGIN) else { return true };
-    let Ok(origin) = origin.to_str() else { return false };
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return true;
+    };
+    let Ok(origin) = origin.to_str() else {
+        return false;
+    };
     let origin = origin.trim().trim_end_matches('/');
-    if std::env::var("CORVID_ALLOWED_ORIGINS").is_ok_and(|v| v.split(',').any(|o| o.trim().trim_end_matches('/').eq_ignore_ascii_case(origin))) {
+    if std::env::var("CORVID_ALLOWED_ORIGINS").is_ok_and(|v| {
+        v.split(',')
+            .any(|o| o.trim().trim_end_matches('/').eq_ignore_ascii_case(origin))
+    }) {
         return true;
     }
-    let Some(authority) = origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")) else { return false };
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    let Some(authority) = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
     !host.is_empty() && authority.eq_ignore_ascii_case(host)
 }
 
@@ -247,9 +333,18 @@ fn preflighted_post(headers: &HeaderMap) -> bool {
     if headers.contains_key(header::AUTHORIZATION) {
         return true;
     }
-    let ct = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
-    let essence = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    essence == "application/json" || (essence.starts_with("application/") && essence.ends_with("+json"))
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let essence = ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    essence == "application/json"
+        || (essence.starts_with("application/") && essence.ends_with("+json"))
 }
 
 #[derive(rust_embed::Embed)]
@@ -267,21 +362,39 @@ async fn static_file(uri: axum::http::Uri) -> Response {
         },
     };
     let mime = mime_guess::from_path(name).first_or_octet_stream();
-    let cache = if name.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
-    ([(header::CONTENT_TYPE, mime.as_ref().to_string()), (header::CACHE_CONTROL, cache.to_string())], file.data.into_owned()).into_response()
+    let cache = if name.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    (
+        [
+            (header::CONTENT_TYPE, mime.as_ref().to_string()),
+            (header::CACHE_CONTROL, cache.to_string()),
+        ],
+        file.data.into_owned(),
+    )
+        .into_response()
 }
 
 /// Reject requests whose Host is not a loopback name (DNS-rebinding protection).
 async fn host_check(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
-    let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
     let name = if let Some(rest) = host.strip_prefix('[') {
         rest.split(']').next().unwrap_or("")
     } else {
         host.rsplit_once(':').map_or(host, |(h, _)| h)
     };
     let allowed = matches!(name, "localhost" | "127.0.0.1" | "::1" | "0.0.0.0")
-        || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
-        || std::env::var("CORVID_ALLOWED_HOSTS").is_ok_and(|v| v.split(',').any(|h| h.trim() == name));
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+        || std::env::var("CORVID_ALLOWED_HOSTS")
+            .is_ok_and(|v| v.split(',').any(|h| h.trim() == name));
     if !allowed {
         return (StatusCode::FORBIDDEN, "Host not allowed").into_response();
     }
@@ -291,10 +404,17 @@ async fn host_check(req: axum::extract::Request, next: axum::middleware::Next) -
 /// Serve the router on connections handed over by the proxy listener.
 pub fn api_handler(router: Router) -> ApiHandler {
     Arc::new(move |io: BoxIo, peer: SocketAddr| {
-        let svc = TowerToHyperService::new(router.clone().layer(axum::Extension(ClientPeer(Some(peer)))));
+        let svc = TowerToHyperService::new(
+            router
+                .clone()
+                .layer(axum::Extension(ClientPeer(Some(peer)))),
+        );
         Box::pin(async move {
             let builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
-            if let Err(e) = builder.serve_connection_with_upgrades(TokioIo::new(io), svc).await {
+            if let Err(e) = builder
+                .serve_connection_with_upgrades(TokioIo::new(io), svc)
+                .await
+            {
                 tracing::debug!(error = %e, "api connection error");
             }
         })
@@ -319,23 +439,62 @@ mod tests {
 
     #[test]
     fn origin_must_match_host() {
-        assert!(origin_allowed(&headers(&[(header::HOST, "127.0.0.1:8080")])));
-        assert!(origin_allowed(&headers(&[(header::HOST, "127.0.0.1:8080"), (header::ORIGIN, "http://127.0.0.1:8080")])));
-        assert!(origin_allowed(&headers(&[(header::HOST, "localhost:5173"), (header::ORIGIN, "http://localhost:5173")])));
-        assert!(!origin_allowed(&headers(&[(header::HOST, "127.0.0.1:8080"), (header::ORIGIN, "https://evil.example")])));
-        assert!(!origin_allowed(&headers(&[(header::HOST, "127.0.0.1:8080"), (header::ORIGIN, "http://127.0.0.1:3000")])));
-        assert!(!origin_allowed(&headers(&[(header::HOST, "127.0.0.1:8080"), (header::ORIGIN, "null")])));
-        assert!(!origin_allowed(&headers(&[(header::HOST, "127.0.0.1:8080"), (header::ORIGIN, "http://127.0.0.1:8080.evil.example")])));
+        assert!(origin_allowed(&headers(&[(
+            header::HOST,
+            "127.0.0.1:8080"
+        )])));
+        assert!(origin_allowed(&headers(&[
+            (header::HOST, "127.0.0.1:8080"),
+            (header::ORIGIN, "http://127.0.0.1:8080")
+        ])));
+        assert!(origin_allowed(&headers(&[
+            (header::HOST, "localhost:5173"),
+            (header::ORIGIN, "http://localhost:5173")
+        ])));
+        assert!(!origin_allowed(&headers(&[
+            (header::HOST, "127.0.0.1:8080"),
+            (header::ORIGIN, "https://evil.example")
+        ])));
+        assert!(!origin_allowed(&headers(&[
+            (header::HOST, "127.0.0.1:8080"),
+            (header::ORIGIN, "http://127.0.0.1:3000")
+        ])));
+        assert!(!origin_allowed(&headers(&[
+            (header::HOST, "127.0.0.1:8080"),
+            (header::ORIGIN, "null")
+        ])));
+        assert!(!origin_allowed(&headers(&[
+            (header::HOST, "127.0.0.1:8080"),
+            (header::ORIGIN, "http://127.0.0.1:8080.evil.example")
+        ])));
     }
 
     #[test]
     fn simple_posts_are_rejected() {
-        assert!(preflighted_post(&headers(&[(header::CONTENT_TYPE, "application/json")])));
-        assert!(preflighted_post(&headers(&[(header::CONTENT_TYPE, "application/json; charset=utf-8")])));
-        assert!(preflighted_post(&headers(&[(header::CONTENT_TYPE, "multipart/form-data; boundary=x"), (header::AUTHORIZATION, "Bearer t")])));
-        assert!(!preflighted_post(&headers(&[(header::CONTENT_TYPE, "text/plain")])));
-        assert!(!preflighted_post(&headers(&[(header::CONTENT_TYPE, "application/x-www-form-urlencoded")])));
-        assert!(!preflighted_post(&headers(&[(header::CONTENT_TYPE, "multipart/form-data; boundary=x")])));
+        assert!(preflighted_post(&headers(&[(
+            header::CONTENT_TYPE,
+            "application/json"
+        )])));
+        assert!(preflighted_post(&headers(&[(
+            header::CONTENT_TYPE,
+            "application/json; charset=utf-8"
+        )])));
+        assert!(preflighted_post(&headers(&[
+            (header::CONTENT_TYPE, "multipart/form-data; boundary=x"),
+            (header::AUTHORIZATION, "Bearer t")
+        ])));
+        assert!(!preflighted_post(&headers(&[(
+            header::CONTENT_TYPE,
+            "text/plain"
+        )])));
+        assert!(!preflighted_post(&headers(&[(
+            header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded"
+        )])));
+        assert!(!preflighted_post(&headers(&[(
+            header::CONTENT_TYPE,
+            "multipart/form-data; boundary=x"
+        )])));
         assert!(!preflighted_post(&HeaderMap::new()));
     }
 
@@ -347,4 +506,3 @@ mod tests {
         assert!(!inline_safe("application/xml"));
     }
 }
-

@@ -2,14 +2,14 @@
 
 use std::collections::{HashMap, HashSet};
 
+use corvid_service::sitemap::{Entry, EntryKind};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gpui_kit::assets::IconName;
-use corvid_service::sitemap::{Entry, EntryKind};
 
 use crate::app::recv;
 use crate::backend::BackendHandle;
@@ -79,7 +79,16 @@ impl SitemapPage {
 
     fn reload_scopes(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.scopes().await.map(|v| v.into_iter().map(|s| (s.id, s.data.name)).collect::<Vec<_>>()).unwrap_or_default() });
+        let fut = self.backend.call(async move {
+            svc.scopes()
+                .await
+                .map(|v| {
+                    v.into_iter()
+                        .map(|s| (s.id, s.data.name))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        });
         cx.spawn(async move |this, cx| {
             if let Ok(list) = fut.await {
                 let _ = this.update(cx, |this, cx| {
@@ -95,8 +104,11 @@ impl SitemapPage {
         let mut rx = self.backend.service_events();
         cx.spawn(async move |this, cx| {
             while let Ok(ev) = recv(&mut rx).await {
-                if matches!(ev, corvid_service::ServiceEvent::ScopesChanged | corvid_service::ServiceEvent::ProjectChanged)
-                    && this.update(cx, |this, cx| this.reload_scopes(cx)).is_err()
+                if matches!(
+                    ev,
+                    corvid_service::ServiceEvent::ScopesChanged
+                        | corvid_service::ServiceEvent::ProjectChanged
+                ) && this.update(cx, |this, cx| this.reload_scopes(cx)).is_err()
                 {
                     break;
                 }
@@ -122,11 +134,21 @@ impl SitemapPage {
                     }
                     scope.allowlist.push(h.clone());
                     let name = scope.name.clone();
-                    svc.save_scope(Some(id), scope).await.map(|_| format!("Added {h} to \"{name}\"")).map_err(|e| e.to_string())
+                    svc.save_scope(Some(id), scope)
+                        .await
+                        .map(|_| format!("Added {h} to \"{name}\""))
+                        .map_err(|e| e.to_string())
                 }
                 None => {
-                    let scope = corvid_service::Scope { name: h.clone(), allowlist: vec![h.clone()], denylist: Vec::new() };
-                    svc.save_scope(None, scope).await.map(|_| format!("Created scope \"{h}\"")).map_err(|e| e.to_string())
+                    let scope = corvid_service::Scope {
+                        name: h.clone(),
+                        allowlist: vec![h.clone()],
+                        denylist: Vec::new(),
+                    };
+                    svc.save_scope(None, scope)
+                        .await
+                        .map(|_| format!("Created scope \"{h}\""))
+                        .map_err(|e| e.to_string())
                 }
             }
         });
@@ -145,7 +167,9 @@ impl SitemapPage {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.sitemap_roots(None).await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.sitemap_roots(None).await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(roots)) = fut.await {
                 let _ = this.update(cx, |this, cx| {
@@ -189,7 +213,11 @@ impl SitemapPage {
         if !self.children.contains_key(&id) {
             let svc = self.backend.service();
             let key = id.clone();
-            let fut = self.backend.call(async move { svc.sitemap_children(&key, false).await.map_err(|e| e.to_string()) });
+            let fut = self.backend.call(async move {
+                svc.sitemap_children(&key, false)
+                    .await
+                    .map_err(|e| e.to_string())
+            });
             cx.spawn(async move |this, cx| {
                 if let Ok(Ok(kids)) = fut.await {
                     let _ = this.update(cx, |this, cx| {
@@ -233,7 +261,11 @@ impl SitemapPage {
 
     /// Whether `e` or any loaded descendant matches the filter query.
     fn subtree_matches(&self, e: &Entry, q: &str) -> bool {
-        ui::matches_query(q, &[&e.label, &e.host, &e.path]) || self.children.get(&e.id).is_some_and(|kids| kids.iter().any(|k| self.subtree_matches(k, q)))
+        ui::matches_query(q, &[&e.label, &e.host, &e.path])
+            || self
+                .children
+                .get(&e.id)
+                .is_some_and(|kids| kids.iter().any(|k| self.subtree_matches(k, q)))
     }
 
     fn flatten(&self, out: &mut Vec<(usize, Entry)>, entries: &[Entry], depth: usize, q: &str) {
@@ -282,7 +314,10 @@ impl SitemapPage {
         if flat.is_empty() {
             return;
         }
-        let pos = self.selected.as_ref().and_then(|id| flat.iter().position(|(_, e)| &e.id == id));
+        let pos = self
+            .selected
+            .as_ref()
+            .and_then(|id| flat.iter().position(|(_, e)| &e.id == id));
         let Some(pos) = pos else {
             let first = flat[0].1.clone();
             self.select_entry(&first, cx);
@@ -319,7 +354,12 @@ impl SitemapPage {
             Nav::Left => {
                 if expandable && open {
                     self.toggle(&cur, cx);
-                } else if let Some(parent) = cur.parent_id.as_ref().and_then(|pid| flat.iter().find(|(_, e)| &e.id == pid)).map(|(_, e)| e.clone()) {
+                } else if let Some(parent) = cur
+                    .parent_id
+                    .as_ref()
+                    .and_then(|pid| flat.iter().find(|(_, e)| &e.id == pid))
+                    .map(|(_, e)| e.clone())
+                {
                     self.select_entry(&parent, cx);
                 }
             }
@@ -329,7 +369,11 @@ impl SitemapPage {
     fn tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let flat = self.visible(cx);
         if flat.is_empty() {
-            return v_flex().size_full().child(ui::empty_state(IconName::SearchX, "Nothing matches", "Only loaded nodes are searched: expand a host to search inside it."));
+            return v_flex().size_full().child(ui::empty_state(
+                IconName::SearchX,
+                "Nothing matches",
+                "Only loaded nodes are searched: expand a host to search inside it.",
+            ));
         }
         let weak = cx.entity().downgrade();
         let rows = flat.into_iter().enumerate().map(|(ix, (depth, e))| {
@@ -366,10 +410,30 @@ impl SitemapPage {
                 .hover(|x| x.bg(c(theme::BG_2)))
                 .pl(px(8. + depth as f32 * 14.))
                 .on_click(cx.listener(move |this, _, window, cx| this.click(&entry, window, cx)))
-                .child(div().w(px(12.)).flex_shrink_0().when_some(chevron, |d, ch| d.child(ui::icon(ch, 12., theme::FG_FAINT))))
-                .child(ui::icon(kind_icon, 13., if is_req { theme::FG_FAINT } else { theme::FG_DIM }))
+                .child(
+                    div()
+                        .w(px(12.))
+                        .flex_shrink_0()
+                        .when_some(chevron, |d, ch| d.child(ui::icon(ch, 12., theme::FG_FAINT))),
+                )
+                .child(ui::icon(
+                    kind_icon,
+                    13.,
+                    if is_req {
+                        theme::FG_FAINT
+                    } else {
+                        theme::FG_DIM
+                    },
+                ))
                 .when_some(e.method.clone(), |x, m| x.child(ui::method_badge(&m)))
-                .child(div().flex_1().overflow_hidden().text_ellipsis().whitespace_nowrap().child(e.label.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(e.label.clone()),
+                )
                 .when(is_req, |x| x.child(ui::status_badge(status)))
                 .when(!is_req, |x| x.child(ui::caption(e.count.to_string())))
                 .context_menu(move |menu, _, _| {
@@ -379,16 +443,27 @@ impl SitemapPage {
                     };
                     for (sid, name) in &scopes {
                         let (sid, weak, host) = (*sid, weak.clone(), host.clone());
-                        menu = menu.item(PopupMenuItem::new(format!("Add {host} to scope \"{name}\"")).icon(IconName::ShieldPlus).on_click(move |_, _, cx: &mut App| {
-                            let host = host.clone();
-                            let _ = weak.update(cx, |this, cx| this.add_host_to_scope(Some(sid), host, cx));
-                        }));
+                        menu = menu.item(
+                            PopupMenuItem::new(format!("Add {host} to scope \"{name}\""))
+                                .icon(IconName::ShieldPlus)
+                                .on_click(move |_, _, cx: &mut App| {
+                                    let host = host.clone();
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.add_host_to_scope(Some(sid), host, cx)
+                                    });
+                                }),
+                        );
                     }
                     let (weak, host) = (weak.clone(), host.clone());
-                    menu.item(PopupMenuItem::new(format!("New scope for {host}")).icon(IconName::Target).on_click(move |_, _, cx: &mut App| {
-                        let host = host.clone();
-                        let _ = weak.update(cx, |this, cx| this.add_host_to_scope(None, host, cx));
-                    }))
+                    menu.item(
+                        PopupMenuItem::new(format!("New scope for {host}"))
+                            .icon(IconName::Target)
+                            .on_click(move |_, _, cx: &mut App| {
+                                let host = host.clone();
+                                let _ = weak
+                                    .update(cx, |this, cx| this.add_host_to_scope(None, host, cx));
+                            }),
+                    )
                 })
         });
         v_flex().size_full().children(rows)
@@ -400,7 +475,9 @@ impl Render for SitemapPage {
         let header = h_flex()
             .gap_2()
             .items_center()
-            .when_some(self.flash.clone(), |el, f| el.child(div().text_xs().text_color(c(theme::OK)).child(f)))
+            .when_some(self.flash.clone(), |el, f| {
+                el.child(div().text_xs().text_color(c(theme::OK)).child(f))
+            })
             .child(ui::caption(format!("{} hosts", self.roots.len())));
         div()
             .size_full()

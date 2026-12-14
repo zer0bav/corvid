@@ -27,7 +27,11 @@ impl Backend {
         std::thread::Builder::new()
             .name("oc-backend".into())
             .spawn(move || {
-                let rt = match tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build() {
+                let rt = match tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(4)
+                    .enable_all()
+                    .build()
+                {
                     Ok(rt) => rt,
                     Err(e) => {
                         let _ = tx.send(Err(e.to_string()));
@@ -36,7 +40,11 @@ impl Backend {
                 };
                 let handle = rt.handle().clone();
                 rt.block_on(async move {
-                    let cfg = Config { listen, data_path, require_auth: true };
+                    let cfg = Config {
+                        listen,
+                        data_path,
+                        require_auth: true,
+                    };
                     match corvid_server::start(cfg).await {
                         Ok(server) => {
                             let _ = tx.send(Ok(Arc::new(Backend { rt: handle, server })));
@@ -62,7 +70,10 @@ impl Backend {
         self.rt.spawn(async move {
             let _ = tx.send(fut.await);
         });
-        async move { rx.await.map_err(|_| "backend task was cancelled".to_string()) }
+        async move {
+            rx.await
+                .map_err(|_| "backend task was cancelled".to_string())
+        }
     }
 
     pub fn events(&self) -> broadcast::Receiver<Event> {

@@ -37,14 +37,27 @@ async fn insert_filter_paginate() {
     let ws = Workspace::open(&dir).await.unwrap();
     let p = ws.restore_or_default().await.unwrap();
 
-    let a = p.insert_request(&req("GET", "example.com", "/app.js")).await.unwrap();
-    p.insert_response(a, &resp(200, "hello SECRET")).await.unwrap();
-    let b = p.insert_request(&req("POST", "api.example.com", "/api/login")).await.unwrap();
+    let a = p
+        .insert_request(&req("GET", "example.com", "/app.js"))
+        .await
+        .unwrap();
+    p.insert_response(a, &resp(200, "hello SECRET"))
+        .await
+        .unwrap();
+    let b = p
+        .insert_request(&req("POST", "api.example.com", "/api/login"))
+        .await
+        .unwrap();
     p.insert_response(b, &resp(403, "denied")).await.unwrap();
-    p.insert_request(&req("GET", "other.net", "/")).await.unwrap(); // no response
+    p.insert_request(&req("GET", "other.net", "/"))
+        .await
+        .unwrap(); // no response
 
     let none = |_: &str| None;
-    let q = |f: &str| PageArgs { filter: Some(f.into()), ..Default::default() };
+    let q = |f: &str| PageArgs {
+        filter: Some(f.into()),
+        ..Default::default()
+    };
     let cases: &[(&str, &[i64])] = &[
         (r#"req.method.eq:"GET""#, &[1, 3]),
         (r#"req.method.eq:"get""#, &[]),
@@ -60,26 +73,69 @@ async fn insert_filter_paginate() {
     for (f, want) in cases {
         assert_eq!(ids(&p.requests(&q(f), &none).await.unwrap()), *want, "{f}");
     }
-    assert!(p.requests(&q(r#"req.method.foo:"x""#), &none).await.is_err());
+    assert!(p
+        .requests(&q(r#"req.method.foo:"x""#), &none)
+        .await
+        .is_err());
 
-    let first = p.requests(&PageArgs { first: Some(2), ..Default::default() }, &none).await.unwrap();
+    let first = p
+        .requests(
+            &PageArgs {
+                first: Some(2),
+                ..Default::default()
+            },
+            &none,
+        )
+        .await
+        .unwrap();
     assert_eq!(first.count, 3);
     assert!(first.has_next_page);
-    let next = p.requests(&PageArgs { first: Some(2), after: first.end_cursor(), ..Default::default() }, &none).await.unwrap();
+    let next = p
+        .requests(
+            &PageArgs {
+                first: Some(2),
+                after: first.end_cursor(),
+                ..Default::default()
+            },
+            &none,
+        )
+        .await
+        .unwrap();
     assert_eq!(ids(&next), vec![3]);
     assert!(!next.has_next_page && next.has_previous_page);
-    let last = p.requests(&PageArgs { last: Some(2), ..Default::default() }, &none).await.unwrap();
+    let last = p
+        .requests(
+            &PageArgs {
+                last: Some(2),
+                ..Default::default()
+            },
+            &none,
+        )
+        .await
+        .unwrap();
     assert_eq!(ids(&last), vec![2, 3]);
 
     let r = p.request(1).await.unwrap().unwrap();
     assert_eq!(r.file_extension, ".js");
     assert_eq!(r.response.as_ref().unwrap().status_code, 200);
-    assert!(String::from_utf8(p.raw(r.raw_id).await.unwrap()).unwrap().starts_with("GET /app.js"));
+    assert!(String::from_utf8(p.raw(r.raw_id).await.unwrap())
+        .unwrap()
+        .starts_with("GET /app.js"));
 
     // reopening restores the selected project
     drop(p);
     let ws2 = Workspace::open(&dir).await.unwrap();
-    assert_eq!(ws2.restore_or_default().await.unwrap().request(2).await.unwrap().unwrap().method, "POST");
+    assert_eq!(
+        ws2.restore_or_default()
+            .await
+            .unwrap()
+            .request(2)
+            .await
+            .unwrap()
+            .unwrap()
+            .method,
+        "POST"
+    );
 
     std::fs::remove_dir_all(dir).ok();
 }
@@ -112,9 +168,15 @@ async fn ws_streams_and_messages() {
         edited: false,
         created_at: now.clone(),
     };
-    p.insert_stream_message(&msg("CLIENT_TO_SERVER", "hello")).await.unwrap();
-    p.insert_stream_message(&msg("SERVER_TO_CLIENT", "echo:hello")).await.unwrap();
-    p.insert_stream_message(&msg("CLIENT_TO_SERVER", "world")).await.unwrap();
+    p.insert_stream_message(&msg("CLIENT_TO_SERVER", "hello"))
+        .await
+        .unwrap();
+    p.insert_stream_message(&msg("SERVER_TO_CLIENT", "echo:hello"))
+        .await
+        .unwrap();
+    p.insert_stream_message(&msg("CLIENT_TO_SERVER", "world"))
+        .await
+        .unwrap();
 
     // The stream is listed with its metadata.
     let streams = p.streams(&PageArgs::default()).await.unwrap();
@@ -146,11 +208,27 @@ async fn ws_streams_and_messages() {
     assert_eq!(withp[0].0.direction, "CLIENT_TO_SERVER");
 
     // Pagination: first 2, then the rest.
-    let first = p.stream_messages(sid, &PageArgs { first: Some(2), ..Default::default() }).await.unwrap();
+    let first = p
+        .stream_messages(
+            sid,
+            &PageArgs {
+                first: Some(2),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
     assert_eq!(first.items.len(), 2);
     assert!(first.has_next_page);
     let next = p
-        .stream_messages(sid, &PageArgs { first: Some(2), after: first.end_cursor(), ..Default::default() })
+        .stream_messages(
+            sid,
+            &PageArgs {
+                first: Some(2),
+                after: first.end_cursor(),
+                ..Default::default()
+            },
+        )
         .await
         .unwrap();
     assert_eq!(next.items.len(), 1);
@@ -165,12 +243,16 @@ async fn ws_streams_and_messages() {
 
 #[tokio::test]
 async fn hosted_files_crud() {
-    let dir = std::env::temp_dir().join(format!("corvid-store-files-test-{}", uuid::Uuid::new_v4()));
+    let dir =
+        std::env::temp_dir().join(format!("corvid-store-files-test-{}", uuid::Uuid::new_v4()));
     let ws = Workspace::open(&dir).await.unwrap();
     let p = ws.restore_or_default().await.unwrap();
     let now = corvid_httpql::sql::format_date(&Utc::now());
 
-    let f = p.upsert_hosted_file("payload.js", b"alert(1)", &now).await.unwrap();
+    let f = p
+        .upsert_hosted_file("payload.js", b"alert(1)", &now)
+        .await
+        .unwrap();
     assert_eq!(f.name, "payload.js");
     assert_eq!(f.size, 8);
     assert_eq!(f.status, "READY");
@@ -179,14 +261,21 @@ async fn hosted_files_crud() {
     assert_eq!(p.raw(f.content_id).await.unwrap(), b"alert(1)");
 
     // Upsert on the same name replaces content, keeps one row.
-    let f2 = p.upsert_hosted_file("payload.js", b"alert(2);//longer", &now).await.unwrap();
+    let f2 = p
+        .upsert_hosted_file("payload.js", b"alert(2);//longer", &now)
+        .await
+        .unwrap();
     assert_eq!(f2.id, f.id);
     assert_eq!(p.raw(f2.content_id).await.unwrap(), b"alert(2);//longer");
     assert_eq!(p.hosted_files().await.unwrap().len(), 1);
 
     // Lookup by name, rename, delete.
     assert!(p.hosted_file_by_name("payload.js").await.unwrap().is_some());
-    let renamed = p.rename_hosted_file(f.id, "x.js", &now).await.unwrap().unwrap();
+    let renamed = p
+        .rename_hosted_file(f.id, "x.js", &now)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(renamed.name, "x.js");
     assert!(p.hosted_file_by_name("payload.js").await.unwrap().is_none());
     assert!(p.delete_hosted_file(f.id).await.unwrap());
@@ -250,9 +339,17 @@ async fn plugin_packages_crud() {
     assert!(backend.enabled && !backend.running); // enabled, not yet started
 
     // Toggling a backend plugin flips running too.
-    let b = ws.set_plugin_enabled(backend.id, true).await.unwrap().unwrap();
+    let b = ws
+        .set_plugin_enabled(backend.id, true)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(b.enabled && b.running);
-    let b = ws.set_plugin_enabled(backend.id, false).await.unwrap().unwrap();
+    let b = ws
+        .set_plugin_enabled(backend.id, false)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(!b.enabled && !b.running);
 
     // Uninstalling cascades to the plugins.
@@ -290,7 +387,11 @@ async fn upstream_proxies_crud() {
     assert_eq!(all.len(), 2);
     assert_eq!(all[0].host, "a.proxy"); // ordered by rank
 
-    let toggled = ws.set_upstream_proxy_enabled(a.id, false).await.unwrap().unwrap();
+    let toggled = ws
+        .set_upstream_proxy_enabled(a.id, false)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(!toggled.enabled);
 
     assert!(ws.delete_upstream_proxy(a.id).await.unwrap());
@@ -305,11 +406,19 @@ async fn request_stats_aggregates() {
     let ws = Workspace::open(&dir).await.unwrap();
     let p = ws.restore_or_default().await.unwrap();
 
-    let a = p.insert_request(&req("GET", "api.example.com", "/a")).await.unwrap();
+    let a = p
+        .insert_request(&req("GET", "api.example.com", "/a"))
+        .await
+        .unwrap();
     p.insert_response(a, &resp(200, "ok")).await.unwrap();
-    let b = p.insert_request(&req("POST", "api.example.com", "/b")).await.unwrap();
+    let b = p
+        .insert_request(&req("POST", "api.example.com", "/b"))
+        .await
+        .unwrap();
     p.insert_response(b, &resp(404, "no")).await.unwrap();
-    p.insert_request(&req("GET", "other.net", "/c")).await.unwrap(); // no response
+    p.insert_request(&req("GET", "other.net", "/c"))
+        .await
+        .unwrap(); // no response
 
     let s = p.request_stats().await.unwrap();
     assert_eq!(s.total, 3);
@@ -317,13 +426,37 @@ async fn request_stats_aggregates() {
     assert_eq!(s.tls, 3); // req() builds tls requests
     assert_eq!(s.plaintext, 0);
     // status classes: one 2xx, one 4xx, one "none"
-    assert_eq!(s.status_classes.iter().find(|(l, _)| l == "2xx").map(|(_, n)| *n), Some(1));
-    assert_eq!(s.status_classes.iter().find(|(l, _)| l == "4xx").map(|(_, n)| *n), Some(1));
-    assert_eq!(s.status_classes.iter().find(|(l, _)| l == "none").map(|(_, n)| *n), Some(1));
+    assert_eq!(
+        s.status_classes
+            .iter()
+            .find(|(l, _)| l == "2xx")
+            .map(|(_, n)| *n),
+        Some(1)
+    );
+    assert_eq!(
+        s.status_classes
+            .iter()
+            .find(|(l, _)| l == "4xx")
+            .map(|(_, n)| *n),
+        Some(1)
+    );
+    assert_eq!(
+        s.status_classes
+            .iter()
+            .find(|(l, _)| l == "none")
+            .map(|(_, n)| *n),
+        Some(1)
+    );
     // methods: GET x2, POST x1 (GET first)
-    assert_eq!(s.methods.first().map(|(m, n)| (m.as_str(), *n)), Some(("GET", 2)));
+    assert_eq!(
+        s.methods.first().map(|(m, n)| (m.as_str(), *n)),
+        Some(("GET", 2))
+    );
     // top hosts: api.example.com (2) before other.net (1)
-    assert_eq!(s.top_hosts.first().map(|(h, n)| (h.as_str(), *n)), Some(("api.example.com", 2)));
+    assert_eq!(
+        s.top_hosts.first().map(|(h, n)| (h.as_str(), *n)),
+        Some(("api.example.com", 2))
+    );
     assert_eq!(s.sources.iter().map(|(_, n)| *n).sum::<i64>(), 3);
     assert_eq!(s.slowest.len(), 2);
     assert!(s.request_bytes > 0 && s.response_bytes > 0);
@@ -335,17 +468,42 @@ async fn request_stats_aggregates() {
 
 #[tokio::test]
 async fn findings_list_with_and_without_reporter() {
-    let dir = std::env::temp_dir().join(format!("corvid-store-findings-test-{}", uuid::Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!(
+        "corvid-store-findings-test-{}",
+        uuid::Uuid::new_v4()
+    ));
     let ws = Workspace::open(&dir).await.unwrap();
     let p = ws.restore_or_default().await.unwrap();
-    let r = p.insert_request(&req("GET", "example.com", "/")).await.unwrap();
+    let r = p
+        .insert_request(&req("GET", "example.com", "/"))
+        .await
+        .unwrap();
     for (title, reporter) in [("a", "wf"), ("b", "scanner"), ("c", "wf")] {
-        let f = corvid_store::NewFinding { request_id: r, title: title.into(), description: None, reporter: reporter.into(), dedupe_key: None };
+        let f = corvid_store::NewFinding {
+            request_id: r,
+            title: title.into(),
+            description: None,
+            reporter: reporter.into(),
+            dedupe_key: None,
+        };
         p.insert_finding(&f).await.unwrap().unwrap();
     }
-    let all = p.findings(&corvid_store::FindingArgs { first: Some(10), ..Default::default() }).await.unwrap();
+    let all = p
+        .findings(&corvid_store::FindingArgs {
+            first: Some(10),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     assert_eq!((all.count, all.items.len()), (3, 3));
-    let wf = p.findings(&corvid_store::FindingArgs { first: Some(10), reporter: Some("wf".into()), ..Default::default() }).await.unwrap();
+    let wf = p
+        .findings(&corvid_store::FindingArgs {
+            first: Some(10),
+            reporter: Some("wf".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
     assert_eq!((wf.count, wf.items.len()), (2, 2));
     let _ = std::fs::remove_dir_all(&dir);
 }

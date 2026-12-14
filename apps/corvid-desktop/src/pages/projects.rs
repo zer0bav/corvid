@@ -1,12 +1,12 @@
 //! Projects: create, select, rename and delete.
 
+use corvid_store::ProjectInfo;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
-use gpui_kit::*;
-use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
-use corvid_store::ProjectInfo;
+use gpui_kit::*;
 
 use crate::backend::BackendHandle;
 use crate::theme::{self, c};
@@ -29,7 +29,14 @@ pub struct ProjectsPage {
 impl EventEmitter<ProjectChanged> for ProjectsPage {}
 
 fn dir_size(dir: &std::path::Path) -> u64 {
-    std::fs::read_dir(dir).map(|d| d.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()).unwrap_or(0)
+    std::fs::read_dir(dir)
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| e.metadata().ok())
+                .map(|m| m.len())
+                .sum()
+        })
+        .unwrap_or(0)
 }
 
 impl ProjectsPage {
@@ -48,7 +55,16 @@ impl ProjectsPage {
                 }
             }),
         ];
-        let mut this = ProjectsPage { backend, projects: vec![], current: None, new_name, rename, renaming: None, error: None, _subs: subs };
+        let mut this = ProjectsPage {
+            backend,
+            projects: vec![],
+            current: None,
+            new_name,
+            rename,
+            renaming: None,
+            error: None,
+            _subs: subs,
+        };
         this.load(cx);
         this
     }
@@ -100,14 +116,20 @@ impl ProjectsPage {
         if name.is_empty() {
             return;
         }
-        self.new_name.update(cx, |s, cx| s.set_value("", window, cx));
+        self.new_name
+            .update(cx, |s, cx| s.set_value("", window, cx));
         let ws = self.backend.server.workspace.clone();
         self.run(
             async move {
-                ws.create_project(&name, false).await.map(|_| ()).map_err(|e| match e {
-                    corvid_store::Error::Conflict(_) => format!("A project named \"{name}\" already exists"),
-                    e => e.to_string(),
-                })
+                ws.create_project(&name, false)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| match e {
+                        corvid_store::Error::Conflict(_) => {
+                            format!("A project named \"{name}\" already exists")
+                        }
+                        e => e.to_string(),
+                    })
             },
             false,
             cx,
@@ -116,26 +138,51 @@ impl ProjectsPage {
 
     fn select(&mut self, id: String, cx: &mut Context<Self>) {
         let ws = self.backend.server.workspace.clone();
-        self.run(async move { ws.select_project(&id).await.map(|_| ()).map_err(|e| e.to_string()) }, true, cx);
+        self.run(
+            async move {
+                ws.select_project(&id)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            },
+            true,
+            cx,
+        );
     }
 
     fn delete(&mut self, id: String, cx: &mut Context<Self>) {
         let ws = self.backend.server.workspace.clone();
-        self.run(async move { ws.delete_project(&id).await.map_err(|e| e.to_string()) }, false, cx);
+        self.run(
+            async move { ws.delete_project(&id).await.map_err(|e| e.to_string()) },
+            false,
+            cx,
+        );
     }
 
     fn start_rename(&mut self, p: &ProjectInfo, window: &mut Window, cx: &mut Context<Self>) {
         self.renaming = Some(p.id.clone());
         let name = p.name.clone();
-        self.rename.update(cx, |s, cx| s.set_value(name, window, cx));
+        self.rename
+            .update(cx, |s, cx| s.set_value(name, window, cx));
         cx.notify();
     }
 
     fn commit_rename(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.renaming.take() else { return };
+        let Some(id) = self.renaming.take() else {
+            return;
+        };
         let name = self.rename.read(cx).value().trim().to_string();
         let ws = self.backend.server.workspace.clone();
-        self.run(async move { ws.rename_project(&id, &name).await.map(|_| ()).map_err(|e| e.to_string()) }, true, cx);
+        self.run(
+            async move {
+                ws.rename_project(&id, &name)
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            },
+            true,
+            cx,
+        );
     }
 }
 

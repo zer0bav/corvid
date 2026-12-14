@@ -1,13 +1,13 @@
 //! Environments: named variable sets substituted into Replay/Automate requests.
 
+use corvid_service::model::{Environment, Variable, VariableKind};
+use corvid_store::Stored;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{EditorState, Input, InputState};
 use gpui_kit::component::{v_flex, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gpui_kit::assets::IconName;
-use corvid_service::model::{Environment, Variable, VariableKind};
-use corvid_store::Stored;
 
 use crate::app::recv;
 use crate::backend::BackendHandle;
@@ -58,7 +58,19 @@ impl EnvironmentPage {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Environment name"));
         let vars = ui::code_editor(window, cx, "");
         let (search, sub) = ui::search_input("Search environments", window, cx);
-        let mut this = EnvironmentPage { backend, envs: Vec::new(), active: None, selected: None, name, vars, version: 0, dirty: false, error: None, search, _subs: vec![sub] };
+        let mut this = EnvironmentPage {
+            backend,
+            envs: Vec::new(),
+            active: None,
+            selected: None,
+            name,
+            vars,
+            version: 0,
+            dirty: false,
+            error: None,
+            search,
+            _subs: vec![sub],
+        };
         this.reload(cx);
         this.listen(cx);
         this
@@ -77,7 +89,9 @@ impl EnvironmentPage {
                 match r {
                     Ok((envs, active)) => {
                         this.active = active;
-                        if this.selected.is_none() || !envs.iter().any(|s| Some(s.id) == this.selected) {
+                        if this.selected.is_none()
+                            || !envs.iter().any(|s| Some(s.id) == this.selected)
+                        {
                             this.selected = envs.first().map(|s| s.id);
                         }
                         this.envs = envs;
@@ -96,7 +110,9 @@ impl EnvironmentPage {
         let mut rx = self.backend.service_events();
         cx.spawn(async move |this, cx| {
             while let Ok(ev) = recv(&mut rx).await {
-                if matches!(ev, corvid_service::ServiceEvent::EnvironmentsChanged) && this.update(cx, |this, cx| this.reload(cx)).is_err() {
+                if matches!(ev, corvid_service::ServiceEvent::EnvironmentsChanged)
+                    && this.update(cx, |this, cx| this.reload(cx)).is_err()
+                {
                     break;
                 }
             }
@@ -105,14 +121,19 @@ impl EnvironmentPage {
     }
 
     fn current(&self) -> Option<&Stored<Environment>> {
-        self.selected.and_then(|id| self.envs.iter().find(|s| s.id == id))
+        self.selected
+            .and_then(|id| self.envs.iter().find(|s| s.id == id))
     }
 
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (name, vars, version) = match self.current() {
             Some(s) => (
                 s.name.clone(),
-                s.variables.iter().map(|v| format!("{}={}", v.name, v.value)).collect::<Vec<_>>().join("\n"),
+                s.variables
+                    .iter()
+                    .map(|v| format!("{}={}", v.name, v.value))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
                 s.version,
             ),
             None => (String::new(), String::new(), 0),
@@ -130,14 +151,22 @@ impl EnvironmentPage {
                     return None;
                 }
                 let (name, value) = l.split_once('=').unwrap_or((l, ""));
-                Some(Variable { name: name.trim().to_string(), value: value.trim().to_string(), kind: VariableKind::Plain })
+                Some(Variable {
+                    name: name.trim().to_string(),
+                    value: value.trim().to_string(),
+                    kind: VariableKind::Plain,
+                })
             })
             .collect()
     }
 
     fn add(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.create_environment("New environment", vec![]).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.create_environment("New environment", vec![])
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(s)) = fut.await {
                 let _ = this.update(cx, |this, cx| {
@@ -155,7 +184,11 @@ impl EnvironmentPage {
         let vars = Self::parse_vars(&self.vars.read(cx).value());
         let version = self.version;
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.update_environment(id, &name, version, vars).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.update_environment(id, &name, version, vars)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -168,7 +201,9 @@ impl EnvironmentPage {
 
     fn activate(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.select_environment(id).await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.select_environment(id).await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let _ = fut.await;
             let _ = this.update(cx, |this, cx| this.reload(cx));
@@ -178,7 +213,9 @@ impl EnvironmentPage {
 
     fn delete(&mut self, id: i64, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.delete_environment(id).await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.delete_environment(id).await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -188,7 +225,9 @@ impl EnvironmentPage {
                             this.selected = None;
                         }
                     }
-                    Err(e) => this.error = Some(format!("Could not delete the environment: {e}").into()),
+                    Err(e) => {
+                        this.error = Some(format!("Could not delete the environment: {e}").into())
+                    }
                 }
                 this.reload(cx);
             });
@@ -199,20 +238,33 @@ impl EnvironmentPage {
     fn list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let visible = self.visible(cx);
         if visible.is_empty() && !self.envs.is_empty() {
-            return v_flex().size_full().child(ui::empty_state(IconName::Search, "No matching environments", "")).into_any_element();
+            return v_flex()
+                .size_full()
+                .child(ui::empty_state(
+                    IconName::Search,
+                    "No matching environments",
+                    "",
+                ))
+                .into_any_element();
         }
         let rows = visible.into_iter().map(|s| {
             let id = s.id;
             let active = self.selected == Some(id);
             let is_active_env = self.active == Some(id);
-            ui::list_row(("env", id as usize), IconName::Variable, s.name.clone(), None, active)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.selected = Some(id);
-                    this.dirty = true;
-                    cx.notify();
-                }))
-                .when(s.global, |e| e.child(ui::tag("global", c(theme::FG_DIM))))
-                .when(is_active_env, |e| e.child(ui::tag("active", c(theme::OK))))
+            ui::list_row(
+                ("env", id as usize),
+                IconName::Variable,
+                s.name.clone(),
+                None,
+                active,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.selected = Some(id);
+                this.dirty = true;
+                cx.notify();
+            }))
+            .when(s.global, |e| e.child(ui::tag("global", c(theme::FG_DIM))))
+            .when(is_active_env, |e| e.child(ui::tag("active", c(theme::OK))))
         });
         v_flex().size_full().children(rows).into_any_element()
     }
@@ -263,9 +315,19 @@ impl Render for EnvironmentPage {
             .child(ui::list_toolbar(
                 &self.search,
                 self.envs.len().to_string(),
-                Some(ui::new_button("add", "New environment").on_click(cx.listener(|this, _, _, cx| this.add(cx)))),
+                Some(
+                    ui::new_button("add", "New environment")
+                        .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
+                ),
             ))
-            .child(div().id("list").flex_1().min_h_0().overflow_y_scroll().child(self.list(cx)));
+            .child(
+                div()
+                    .id("list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.list(cx)),
+            );
         ui::page_split("environment", 260., true, side, self.editor_panel(cx), cx)
     }
 }

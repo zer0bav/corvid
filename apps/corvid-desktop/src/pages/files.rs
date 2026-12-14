@@ -1,12 +1,12 @@
 //! Files: small blobs hosted by the proxy, served at `/files/<name>`.
 
+use corvid_store::HostedFileRow;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{EditorState, Input, InputState};
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gpui_kit::assets::IconName;
-use corvid_store::HostedFileRow;
 
 use crate::app::recv;
 use crate::backend::BackendHandle;
@@ -38,7 +38,10 @@ impl FilesPage {
     /// Files shown in the list (matching the search box).
     fn visible(&self, cx: &App) -> Vec<&HostedFileRow> {
         let q = self.search.read(cx).value().to_string();
-        self.files.iter().filter(|f| ui::matches_query(&q, &[&f.name])).collect()
+        self.files
+            .iter()
+            .filter(|f| ui::matches_query(&q, &[&f.name]))
+            .collect()
     }
 
     pub fn select_step(&mut self, delta: i32, _: &mut Window, cx: &mut Context<Self>) {
@@ -51,7 +54,8 @@ impl FilesPage {
     }
 
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("file name, e.g. payload.js"));
+        let name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("file name, e.g. payload.js"));
         let content = ui::code_editor(window, cx, "");
         let (search, sub) = ui::search_input("Search files", window, cx);
         let mut this = FilesPage {
@@ -74,7 +78,9 @@ impl FilesPage {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.hosted_files().await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.hosted_files().await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -95,7 +101,9 @@ impl FilesPage {
         let mut rx = self.backend.service_events();
         cx.spawn(async move |this, cx| {
             while let Ok(ev) = recv(&mut rx).await {
-                if matches!(ev, corvid_service::ServiceEvent::HostedFilesChanged) && this.update(cx, |this, cx| this.reload(cx)).is_err() {
+                if matches!(ev, corvid_service::ServiceEvent::HostedFilesChanged)
+                    && this.update(cx, |this, cx| this.reload(cx)).is_err()
+                {
                     break;
                 }
             }
@@ -120,7 +128,8 @@ impl FilesPage {
             let p = ws.current().await?;
             let f = p.hosted_file(id).await.ok().flatten()?;
             let content = p.raw(f.content_id).await.ok()?;
-            let (shown, abbreviated) = corvid_core::http::display_text(&content, corvid_core::http::MAX_DISPLAY_BODY);
+            let (shown, abbreviated) =
+                corvid_core::http::display_text(&content, corvid_core::http::MAX_DISPLAY_BODY);
             Some((f.name, shown, abbreviated.then_some(content)))
         });
         cx.spawn(async move |this, cx| {
@@ -153,7 +162,11 @@ impl FilesPage {
             _ => text.into_bytes(),
         };
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.create_hosted_file(&name, &content).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.create_hosted_file(&name, &content)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -173,7 +186,9 @@ impl FilesPage {
 
     fn delete(&mut self, id: i64, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.delete_hosted_file(id).await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.delete_hosted_file(id).await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -198,20 +213,32 @@ impl FilesPage {
     fn list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let visible = self.visible(cx);
         if visible.is_empty() && !self.files.is_empty() {
-            return v_flex().size_full().child(ui::empty_state(IconName::Search, "No matching files", "")).into_any_element();
+            return v_flex()
+                .size_full()
+                .child(ui::empty_state(IconName::Search, "No matching files", ""))
+                .into_any_element();
         }
         let rows = visible.into_iter().map(|f| {
             let id = f.id;
             let active = self.selected == Some(id);
-            ui::list_row(("file", id as usize), IconName::File, f.name.clone(), Some(ui::human_bytes(f.size).into()), active)
-                .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
+            ui::list_row(
+                ("file", id as usize),
+                IconName::File,
+                f.name.clone(),
+                Some(ui::human_bytes(f.size).into()),
+                active,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
         });
         v_flex().size_full().children(rows).into_any_element()
     }
 
     fn editor_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.selected;
-        let url = self.selected.and_then(|id| self.files.iter().find(|f| f.id == id)).map(|f| self.url_for(&f.name));
+        let url = self
+            .selected
+            .and_then(|id| self.files.iter().find(|f| f.id == id))
+            .map(|f| self.url_for(&f.name));
         v_flex()
             .size_full()
             .child(
@@ -244,16 +271,27 @@ impl Render for FilesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some((name, content)) = self.load.take() {
             self.name.update(cx, |s, cx| s.set_value(name, window, cx));
-            self.content.update(cx, |s, cx| s.set_value(content, window, cx));
+            self.content
+                .update(cx, |s, cx| s.set_value(content, window, cx));
         }
         let side = v_flex()
             .size_full()
             .child(ui::list_toolbar(
                 &self.search,
                 self.files.len().to_string(),
-                Some(ui::new_button("new", "New file").on_click(cx.listener(|this, _, _, cx| this.new_file(cx)))),
+                Some(
+                    ui::new_button("new", "New file")
+                        .on_click(cx.listener(|this, _, _, cx| this.new_file(cx))),
+                ),
             ))
-            .child(div().id("files-list").flex_1().min_h_0().overflow_y_scroll().child(self.list(cx)));
+            .child(
+                div()
+                    .id("files-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.list(cx)),
+            );
         ui::page_split("files", 260., true, side, self.editor_panel(cx), cx)
     }
 }

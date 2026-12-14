@@ -8,7 +8,10 @@ use serde_json::{json, Value};
 
 use crate::automate::{AutomateConfig, Mode, PayloadSet};
 use crate::sitemap::{Entry, EntryKind};
-use crate::tools::{arg_bool, arg_i64, arg_str, e, limit, need_i64, need_str, request_path, scope_guard, text, ToolResult, AI_SCOPE_PREFIX};
+use crate::tools::{
+    arg_bool, arg_i64, arg_str, e, limit, need_i64, need_str, request_path, scope_guard, text,
+    ToolResult, AI_SCOPE_PREFIX,
+};
 use crate::{Connection, Operation, Scope, Section, Service, TamperRule};
 
 /// Most requests an AI-created automate session may plan.
@@ -19,19 +22,37 @@ fn max_bytes(a: &Value, d: i64) -> usize {
 }
 
 fn string_list(a: &Value, k: &str) -> Vec<String> {
-    a.get(k).and_then(Value::as_array).map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
+    a.get(k)
+        .and_then(Value::as_array)
+        .map(|v| {
+            v.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn parse_section(a: &Value) -> Result<Section, String> {
     let s = need_str(a, "section")?;
-    serde_json::from_value(json!(s)).map_err(|_| format!("unknown section `{s}`; one of: {}", Section::ALL.iter().map(|s| format!("{s:?}")).collect::<Vec<_>>().join(", ")))
+    serde_json::from_value(json!(s)).map_err(|_| {
+        format!(
+            "unknown section `{s}`; one of: {}",
+            Section::ALL
+                .iter()
+                .map(|s| format!("{s:?}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
 }
 
 fn parse_operation(a: &Value) -> Result<Operation, String> {
     let op = a.get("operation").ok_or("missing argument `operation`")?;
     // Accept the operation as an object or as JSON text.
     let op = match op {
-        Value::String(s) => serde_json::from_str(s).map_err(|e| format!("operation is not JSON: {e}"))?,
+        Value::String(s) => {
+            serde_json::from_str(s).map_err(|e| format!("operation is not JSON: {e}"))?
+        }
         v => v.clone(),
     };
     serde_json::from_value(op).map_err(|e| format!("invalid operation: {e}. Example: {{\"Update\":{{\"name\":\"User-Agent\",\"replacer\":{{\"Term\":\"x\"}}}}}}"))
@@ -55,15 +76,27 @@ fn entry_json(x: &Entry) -> Value {
 }
 
 fn first_line(raw: &[u8]) -> String {
-    raw.split(|b| *b == b'\n').next().map(|l| String::from_utf8_lossy(l).trim().to_string()).unwrap_or_default()
+    raw.split(|b| *b == b'\n')
+        .next()
+        .map(|l| String::from_utf8_lossy(l).trim().to_string())
+        .unwrap_or_default()
 }
 
 /// The stored response of a request, clipped.
-async fn response_of(svc: &Service, request_id: i64, max: usize) -> Result<(Option<i64>, Option<Value>), String> {
+async fn response_of(
+    svc: &Service,
+    request_id: i64,
+    max: usize,
+) -> Result<(Option<i64>, Option<Value>), String> {
     let p = svc.project().await.map_err(e)?;
-    let Some(r) = p.request(request_id).await.map_err(e)? else { return Ok((None, None)) };
+    let Some(r) = p.request(request_id).await.map_err(e)? else {
+        return Ok((None, None));
+    };
     match &r.response {
-        Some(x) => Ok((Some(x.status_code), Some(text(&p.raw(x.raw_id).await.map_err(e)?, max)))),
+        Some(x) => Ok((
+            Some(x.status_code),
+            Some(text(&p.raw(x.raw_id).await.map_err(e)?, max)),
+        )),
         None => Ok((None, None)),
     }
 }
@@ -97,14 +130,35 @@ pub(crate) async fn call(svc: &Arc<Service>, name: &str, a: &Value) -> Option<To
 async fn automate_create(svc: &Service, a: &Value) -> ToolResult {
     let host = need_str(a, "host")?.to_string();
     let tls = arg_bool(a, "tls").unwrap_or(true);
-    let port = arg_i64(a, "port").map(|p| p as u16).unwrap_or(if tls { 443 } else { 80 });
+    let port = arg_i64(a, "port")
+        .map(|p| p as u16)
+        .unwrap_or(if tls { 443 } else { 80 });
     let template = corvid_core::http::from_editor(need_str(a, "raw")?);
     scope_guard(svc, &host, &request_path(&template)).await?;
     let sets: Vec<PayloadSet> = match a.get("payloads") {
-        Some(Value::Array(items)) if items.iter().all(Value::is_string) => vec![PayloadSet::List(items.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())],
+        Some(Value::Array(items)) if items.iter().all(Value::is_string) => vec![PayloadSet::List(
+            items
+                .iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect(),
+        )],
         Some(Value::Array(items)) => items
             .iter()
-            .map(|set| set.as_array().map(|v| PayloadSet::List(v.iter().map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string())).collect())).ok_or("each payload set must be an array of strings"))
+            .map(|set| {
+                set.as_array()
+                    .map(|v| {
+                        PayloadSet::List(
+                            v.iter()
+                                .map(|x| {
+                                    x.as_str()
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| x.to_string())
+                                })
+                                .collect(),
+                        )
+                    })
+                    .ok_or("each payload set must be an array of strings")
+            })
             .collect::<Result<_, _>>()?,
         _ => return Err("`payloads` must be an array of payload lists".into()),
     };
@@ -126,7 +180,12 @@ async fn automate_create(svc: &Service, a: &Value) -> ToolResult {
     }
     let config = AutomateConfig {
         name: arg_str(a, "name").unwrap_or("AI automate").to_string(),
-        connection: Connection { host, port, is_tls: tls, sni: None },
+        connection: Connection {
+            host,
+            port,
+            is_tls: tls,
+            sni: None,
+        },
         template,
         mode,
         payload_sets: sets,
@@ -138,7 +197,9 @@ async fn automate_create(svc: &Service, a: &Value) -> ToolResult {
     };
     let planned = crate::automate::plan(&config).map_err(e)?.len();
     if planned > MAX_AUTOMATE_REQUESTS {
-        return Err(format!("{planned} requests planned; at most {MAX_AUTOMATE_REQUESTS} for an AI-created session"));
+        return Err(format!(
+            "{planned} requests planned; at most {MAX_AUTOMATE_REQUESTS} for an AI-created session"
+        ));
     }
     let s = svc.create_automate_session(config).await.map_err(e)?;
     Ok(json!({ "session_id": s.id, "positions": positions, "planned_requests": planned }))
@@ -146,20 +207,35 @@ async fn automate_create(svc: &Service, a: &Value) -> ToolResult {
 
 async fn automate_start(svc: &Arc<Service>, a: &Value) -> ToolResult {
     let id = need_i64(a, "session_id")?;
-    let cfg = svc.automate_session(id).await.map_err(e)?.ok_or_else(|| format!("no automate session {id}"))?.data;
+    let cfg = svc
+        .automate_session(id)
+        .await
+        .map_err(e)?
+        .ok_or_else(|| format!("no automate session {id}"))?
+        .data;
     scope_guard(svc, &cfg.connection.host, &request_path(&cfg.template)).await?;
     let planned = crate::automate::plan(&cfg).map_err(e)?.len();
     let task = svc.start_automate(id).await.map_err(e)?;
-    Ok(json!({ "task_id": task, "session_id": id, "planned_requests": planned, "note": "poll automate_results for progress" }))
+    Ok(
+        json!({ "task_id": task, "session_id": id, "planned_requests": planned, "note": "poll automate_results for progress" }),
+    )
 }
 
 fn automate_results(svc: &Service, a: &Value) -> ToolResult {
     let id = need_i64(a, "session_id")?;
-    let Some(r) = svc.automate.results(id) else { return Err(format!("automate session {id} has not been started")) };
+    let Some(r) = svc.automate.results(id) else {
+        return Err(format!("automate session {id} has not been started"));
+    };
     let flagged = arg_bool(a, "only_flagged").unwrap_or(false);
     let mut statuses = std::collections::BTreeMap::<String, usize>::new();
     for x in &r.entries {
-        *statuses.entry(x.status.map(|s| s.to_string()).unwrap_or_else(|| "error".into())).or_default() += 1;
+        *statuses
+            .entry(
+                x.status
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "error".into()),
+            )
+            .or_default() += 1;
     }
     let rows: Vec<Value> = r
         .entries
@@ -168,7 +244,9 @@ fn automate_results(svc: &Service, a: &Value) -> ToolResult {
         .take(limit(a, 100, 1000) as usize)
         .map(|x| json!({ "index": x.index, "payloads": x.payloads, "request_id": x.request_id, "status": x.status, "length": x.length, "roundtrip_ms": x.roundtrip_ms, "error": x.error, "extracted": x.extracted, "grep_match": x.grep_match }))
         .collect();
-    Ok(json!({ "running": r.running, "done": r.done, "total": r.total, "status_counts": statuses, "results": rows }))
+    Ok(
+        json!({ "running": r.running, "done": r.done, "total": r.total, "status_counts": statuses, "results": rows }),
+    )
 }
 
 async fn replay_sessions_list(svc: &Service) -> ToolResult {
@@ -181,7 +259,10 @@ async fn replay_sessions_list(svc: &Service) -> ToolResult {
         let (target, line) = match &active {
             Some(en) => {
                 let (raw, c) = en.current();
-                (Some(json!({ "host": c.host, "port": c.port, "tls": c.is_tls })), Some(first_line(raw)))
+                (
+                    Some(json!({ "host": c.host, "port": c.port, "tls": c.is_tls })),
+                    Some(first_line(raw)),
+                )
             }
             None => (None, None),
         };
@@ -192,9 +273,17 @@ async fn replay_sessions_list(svc: &Service) -> ToolResult {
 
 async fn replay_send(svc: &Service, a: &Value) -> ToolResult {
     let id = need_i64(a, "session_id")?;
-    let s = svc.replay_session(id).await.map_err(e)?.ok_or_else(|| format!("no replay session {id}"))?;
+    let s = svc
+        .replay_session(id)
+        .await
+        .map_err(e)?
+        .ok_or_else(|| format!("no replay session {id}"))?;
     let entry_id = s.active_entry.ok_or("the session has no request yet")?;
-    let entry = svc.replay_entry(entry_id).await.map_err(e)?.ok_or("the session's active entry is gone")?;
+    let entry = svc
+        .replay_entry(entry_id)
+        .await
+        .map_err(e)?
+        .ok_or("the session's active entry is gone")?;
     let (cur_raw, conn) = entry.current();
     let (raw, conn) = (cur_raw.to_vec(), conn.clone());
     let raw = match arg_str(a, "raw") {
@@ -203,14 +292,18 @@ async fn replay_send(svc: &Service, a: &Value) -> ToolResult {
     };
     scope_guard(svc, &conn.host, &request_path(&raw)).await?;
     if arg_str(a, "raw").is_some() {
-        svc.update_replay_draft(entry_id, raw, conn).await.map_err(e)?;
+        svc.update_replay_draft(entry_id, raw, conn)
+            .await
+            .map_err(e)?;
     }
     let sent = svc.send_replay(id).await.map_err(e)?;
     let (status, response) = match sent.request_id {
         Some(rid) => response_of(svc, rid, max_bytes(a, 8192)).await?,
         None => (None, None),
     };
-    Ok(json!({ "entry_id": sent.id, "request_id": sent.request_id, "error": sent.error, "status": status, "response": response }))
+    Ok(
+        json!({ "entry_id": sent.id, "request_id": sent.request_id, "error": sent.error, "status": status, "response": response }),
+    )
 }
 
 async fn sitemap_tree(svc: &Service, a: &Value) -> ToolResult {
@@ -218,7 +311,9 @@ async fn sitemap_tree(svc: &Service, a: &Value) -> ToolResult {
         Some(p) => svc.sitemap_children(p, false).await.map_err(e)?,
         None => svc.sitemap_roots(arg_i64(a, "scope_id")).await.map_err(e)?,
     };
-    Ok(json!({ "entries": entries.iter().take(500).map(entry_json).collect::<Vec<_>>(), "total": entries.len() }))
+    Ok(
+        json!({ "entries": entries.iter().take(500).map(entry_json).collect::<Vec<_>>(), "total": entries.len() }),
+    )
 }
 
 async fn scopes_list(svc: &Service) -> ToolResult {
@@ -236,10 +331,20 @@ async fn scopes_list(svc: &Service) -> ToolResult {
 
 async fn scope_create(svc: &Service, a: &Value) -> ToolResult {
     let name = need_str(a, "name")?.trim();
-    let name = if name.starts_with(AI_SCOPE_PREFIX) { name.to_string() } else { format!("{AI_SCOPE_PREFIX}{name}") };
-    let scope = Scope { name, allowlist: string_list(a, "allowlist"), denylist: string_list(a, "denylist") };
+    let name = if name.starts_with(AI_SCOPE_PREFIX) {
+        name.to_string()
+    } else {
+        format!("{AI_SCOPE_PREFIX}{name}")
+    };
+    let scope = Scope {
+        name,
+        allowlist: string_list(a, "allowlist"),
+        denylist: string_list(a, "denylist"),
+    };
     let s = svc.save_scope(None, scope).await.map_err(e)?;
-    Ok(json!({ "id": s.id, "name": s.name, "note": "AI-created scopes do not widen the AI's own scope until the operator renames them" }))
+    Ok(
+        json!({ "id": s.id, "name": s.name, "note": "AI-created scopes do not widen the AI's own scope until the operator renames them" }),
+    )
 }
 
 async fn tamper_rules_list(svc: &Service) -> ToolResult {
@@ -264,7 +369,9 @@ fn tamper_rule_test(a: &Value) -> ToolResult {
     let raw = corvid_core::http::from_editor(need_str(a, "raw")?);
     match crate::tamper::apply(&raw, section, &op).map_err(e)? {
         Some(out) => Ok(json!({ "changed": out != raw, "output": String::from_utf8_lossy(&out) })),
-        None => Ok(json!({ "changed": false, "output": String::from_utf8_lossy(&raw), "note": "the section does not apply to this message" })),
+        None => Ok(
+            json!({ "changed": false, "output": String::from_utf8_lossy(&raw), "note": "the section does not apply to this message" }),
+        ),
     }
 }
 
@@ -273,14 +380,22 @@ async fn tamper_rule_create(svc: &Service, a: &Value) -> ToolResult {
     let operation = parse_operation(a)?;
     let collection_id = match arg_i64(a, "collection_id") {
         Some(c) => c,
-        None => svc.tamper_collections().await.map_err(e)?.first().map(|(c, _)| c.id).ok_or("no match & replace collection")?,
+        None => svc
+            .tamper_collections()
+            .await
+            .map_err(e)?
+            .first()
+            .map(|(c, _)| c.id)
+            .ok_or("no match & replace collection")?,
     };
     let rule = TamperRule {
         collection_id,
         name: need_str(a, "name")?.to_string(),
         section,
         operation,
-        condition: arg_str(a, "condition").filter(|c| !c.trim().is_empty()).map(str::to_string),
+        condition: arg_str(a, "condition")
+            .filter(|c| !c.trim().is_empty())
+            .map(str::to_string),
         sources: Vec::new(),
         enabled: arg_bool(a, "enabled").unwrap_or(false),
         rank: 0,
@@ -290,7 +405,10 @@ async fn tamper_rule_create(svc: &Service, a: &Value) -> ToolResult {
 }
 
 async fn oob_interactions(svc: &Service, a: &Value) -> ToolResult {
-    let rows = svc.oob_interactions(arg_str(a, "correlation"), limit(a, 50, 500)).await.map_err(e)?;
+    let rows = svc
+        .oob_interactions(arg_str(a, "correlation"), limit(a, 50, 500))
+        .await
+        .map_err(e)?;
     let out: Vec<Value> = rows
         .iter()
         .map(|r| json!({ "id": r.id, "kind": r.kind, "correlation": r.correlation, "hostname": r.hostname, "remote_addr": r.remote_addr, "detail": r.detail, "created_at": r.created_at, "raw": crate::ai_context::clip_http(r.raw.as_bytes(), 2048) }))
@@ -311,7 +429,11 @@ async fn workflows_list(svc: &Service) -> ToolResult {
 
 async fn workflow_run_convert(svc: &Service, a: &Value) -> ToolResult {
     let id = need_i64(a, "id")?;
-    match svc.run_convert_workflow(id, need_str(a, "input")?.as_bytes()).await.map_err(e)? {
+    match svc
+        .run_convert_workflow(id, need_str(a, "input")?.as_bytes())
+        .await
+        .map_err(e)?
+    {
         Ok(out) => Ok(json!({ "output": String::from_utf8_lossy(&out) })),
         Err(err) => Err(err),
     }
@@ -321,13 +443,21 @@ async fn workflow_run_active(svc: &Arc<Service>, a: &Value) -> ToolResult {
     let id = need_i64(a, "id")?;
     let rid = need_i64(a, "request_id")?;
     let p = svc.project().await.map_err(e)?;
-    let row = p.request(rid).await.map_err(e)?.ok_or_else(|| format!("no request {rid}"))?;
+    let row = p
+        .request(rid)
+        .await
+        .map_err(e)?
+        .ok_or_else(|| format!("no request {rid}"))?;
     scope_guard(svc, &row.host, &row.path).await?;
     let task = svc.run_active_workflow(id, rid).await.map_err(e)??;
     // Wait (bounded) for the run's report.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
-        if let Some(r) = svc.workflow_runs(Some(id)).into_iter().find(|r| r.task_id == task && r.finished_at > 0) {
+        if let Some(r) = svc
+            .workflow_runs(Some(id))
+            .into_iter()
+            .find(|r| r.task_id == task && r.finished_at > 0)
+        {
             return Ok(json!({
                 "task_id": task,
                 "workflow": r.workflow_name,
@@ -341,7 +471,9 @@ async fn workflow_run_active(svc: &Arc<Service>, a: &Value) -> ToolResult {
             }));
         }
         if std::time::Instant::now() > deadline {
-            return Ok(json!({ "task_id": task, "note": "still running; the report will appear in the workflow's runs" }));
+            return Ok(
+                json!({ "task_id": task, "note": "still running; the report will appear in the workflow's runs" }),
+            );
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
@@ -349,7 +481,13 @@ async fn workflow_run_active(svc: &Arc<Service>, a: &Value) -> ToolResult {
 
 async fn ws_streams(svc: &Service, a: &Value) -> ToolResult {
     let p = svc.project().await.map_err(e)?;
-    let page = p.streams(&PageArgs { last: Some(limit(a, 50, 500)), ..Default::default() }).await.map_err(e)?;
+    let page = p
+        .streams(&PageArgs {
+            last: Some(limit(a, 50, 500)),
+            ..Default::default()
+        })
+        .await
+        .map_err(e)?;
     let mut rows: Vec<Value> = page
         .items
         .iter()
@@ -363,7 +501,10 @@ async fn ws_messages(svc: &Service, a: &Value) -> ToolResult {
     let id = need_i64(a, "stream_id")?;
     let max = arg_i64(a, "max_bytes").unwrap_or(2048).clamp(64, 65_536) as usize;
     let p = svc.project().await.map_err(e)?;
-    let msgs = p.stream_messages_with_payloads(id, limit(a, 50, 500)).await.map_err(e)?;
+    let msgs = p
+        .stream_messages_with_payloads(id, limit(a, 50, 500))
+        .await
+        .map_err(e)?;
     let rows: Vec<Value> = msgs
         .iter()
         .map(|(m, payload)| {
@@ -387,7 +528,11 @@ pub(crate) fn line_diff(a: &str, b: &str, max_out: usize) -> (Vec<String>, usize
     let mut dp = vec![0u16; (n + 1) * (m + 1)];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            dp[i * (m + 1) + j] = if la[i] == lb[j] { dp[(i + 1) * (m + 1) + j + 1] + 1 } else { dp[(i + 1) * (m + 1) + j].max(dp[i * (m + 1) + j + 1]) };
+            dp[i * (m + 1) + j] = if la[i] == lb[j] {
+                dp[(i + 1) * (m + 1) + j + 1] + 1
+            } else {
+                dp[(i + 1) * (m + 1) + j].max(dp[i * (m + 1) + j + 1])
+            };
         }
     }
     let (mut i, mut j, mut out, mut changes) = (0, 0, Vec::new(), 0);
@@ -417,12 +562,27 @@ async fn diff_responses(svc: &Service, a: &Value) -> ToolResult {
     let p = svc.project().await.map_err(e)?;
     let mut sides = Vec::new();
     for id in [ida, idb] {
-        let r = p.request(id).await.map_err(e)?.ok_or_else(|| format!("no request {id}"))?;
-        let resp = r.response.as_ref().ok_or_else(|| format!("request {id} has no response"))?;
+        let r = p
+            .request(id)
+            .await
+            .map_err(e)?
+            .ok_or_else(|| format!("no request {id}"))?;
+        let resp = r
+            .response
+            .as_ref()
+            .ok_or_else(|| format!("request {id} has no response"))?;
         sides.push(p.raw(resp.raw_id).await.map_err(e)?);
     }
-    let heads: Vec<corvid_core::http::Head> = sides.iter().map(|r| corvid_core::http::parse_head(r).ok_or_else(|| "unparseable response".to_string())).collect::<Result<_, _>>()?;
-    let hmap = |h: &corvid_core::http::Head| h.headers.iter().map(|x| (x.name.to_ascii_lowercase(), x.value.clone())).collect::<std::collections::BTreeMap<_, _>>();
+    let heads: Vec<corvid_core::http::Head> = sides
+        .iter()
+        .map(|r| corvid_core::http::parse_head(r).ok_or_else(|| "unparseable response".to_string()))
+        .collect::<Result<_, _>>()?;
+    let hmap = |h: &corvid_core::http::Head| {
+        h.headers
+            .iter()
+            .map(|x| (x.name.to_ascii_lowercase(), x.value.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
     let (ha, hb) = (hmap(&heads[0]), hmap(&heads[1]));
     let mut header_changes = Vec::new();
     for (k, v) in &ha {
@@ -437,12 +597,34 @@ async fn diff_responses(svc: &Service, a: &Value) -> ToolResult {
             header_changes.push(json!({ "header": k, "a": null, "b": w }));
         }
     }
-    let bodies: Vec<Vec<u8>> = sides.iter().map(|r| corvid_core::http::decoded_body(r)).collect();
-    let binary = bodies.iter().zip(&heads).any(|(b, h)| corvid_core::http::is_binary_body(h.header("content-type"), b));
+    let bodies: Vec<Vec<u8>> = sides
+        .iter()
+        .map(|r| corvid_core::http::decoded_body(r))
+        .collect();
+    let binary = bodies
+        .iter()
+        .zip(&heads)
+        .any(|(b, h)| corvid_core::http::is_binary_body(h.header("content-type"), b));
     let (lines, changes) = if binary {
-        (vec![format!("[binary bodies: {} vs {} bytes, {}]", bodies[0].len(), bodies[1].len(), if bodies[0] == bodies[1] { "identical" } else { "different" })], usize::from(bodies[0] != bodies[1]))
+        (
+            vec![format!(
+                "[binary bodies: {} vs {} bytes, {}]",
+                bodies[0].len(),
+                bodies[1].len(),
+                if bodies[0] == bodies[1] {
+                    "identical"
+                } else {
+                    "different"
+                }
+            )],
+            usize::from(bodies[0] != bodies[1]),
+        )
     } else {
-        line_diff(&String::from_utf8_lossy(&bodies[0]), &String::from_utf8_lossy(&bodies[1]), limit(a, 200, 2000) as usize)
+        line_diff(
+            &String::from_utf8_lossy(&bodies[0]),
+            &String::from_utf8_lossy(&bodies[1]),
+            limit(a, 200, 2000) as usize,
+        )
     };
     Ok(json!({
         "a": { "id": ida, "status_line": first_line(&sides[0]), "body_length": bodies[0].len() },
@@ -474,8 +656,16 @@ mod tests {
         let r = tamper_rule_test(&json!({ "raw": "GET / HTTP/1.1\nHost: a\nUser-Agent: x\n\n", "section": "RequestHeader", "operation": { "Update": { "name": "User-Agent", "replacer": { "Term": "corvid" } } } })).unwrap();
         assert_eq!(r["changed"], true);
         assert!(r["output"].as_str().unwrap().contains("User-Agent: corvid"));
-        assert!(tamper_rule_test(&json!({ "raw": "x", "section": "Nope", "operation": {} })).unwrap_err().contains("unknown section"));
-        assert!(tamper_rule_test(&json!({ "raw": "x", "section": "RequestBody", "operation": { "Bad": 1 } })).unwrap_err().contains("invalid operation"));
+        assert!(
+            tamper_rule_test(&json!({ "raw": "x", "section": "Nope", "operation": {} }))
+                .unwrap_err()
+                .contains("unknown section")
+        );
+        assert!(tamper_rule_test(
+            &json!({ "raw": "x", "section": "RequestBody", "operation": { "Bad": 1 } })
+        )
+        .unwrap_err()
+        .contains("invalid operation"));
         // Operation given as JSON text.
         let r = tamper_rule_test(&json!({ "raw": "GET / HTTP/1.1\r\nHost: a\r\n\r\nhello", "section": "RequestBody", "operation": "{\"Raw\":{\"matcher\":{\"Value\":\"hello\"},\"replacer\":{\"Term\":\"bye\"}}}" })).unwrap();
         assert!(r["output"].as_str().unwrap().ends_with("bye"));

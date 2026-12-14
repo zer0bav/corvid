@@ -21,20 +21,36 @@ pub fn lex(input: &str) -> Result<Vec<(Tok, usize)>, Error> {
         let (pos, c) = chars[i];
         match c {
             c if c.is_whitespace() => i += 1,
-            '(' => { out.push((Tok::LParen, pos)); i += 1 }
-            ')' => { out.push((Tok::RParen, pos)); i += 1 }
-            '.' => { out.push((Tok::Dot, pos)); i += 1 }
-            ':' => { out.push((Tok::Colon, pos)); i += 1 }
+            '(' => {
+                out.push((Tok::LParen, pos));
+                i += 1
+            }
+            ')' => {
+                out.push((Tok::RParen, pos));
+                i += 1
+            }
+            '.' => {
+                out.push((Tok::Dot, pos));
+                i += 1
+            }
+            ':' => {
+                out.push((Tok::Colon, pos));
+                i += 1
+            }
             '"' => {
                 let mut s = String::new();
                 i += 1;
                 loop {
-                    let Some(&(_, c)) = chars.get(i) else { return Err(Error::UnterminatedString(pos)) };
+                    let Some(&(_, c)) = chars.get(i) else {
+                        return Err(Error::UnterminatedString(pos));
+                    };
                     i += 1;
                     match c {
                         '"' => break,
                         '\\' => {
-                            let Some(&(_, n)) = chars.get(i) else { return Err(Error::UnterminatedString(pos)) };
+                            let Some(&(_, n)) = chars.get(i) else {
+                                return Err(Error::UnterminatedString(pos));
+                            };
                             i += 1;
                             match n {
                                 'n' => s.push('\n'),
@@ -48,19 +64,26 @@ pub fn lex(input: &str) -> Result<Vec<(Tok, usize)>, Error> {
                 }
                 out.push((Tok::Str(s), pos));
             }
-            c if c.is_ascii_digit() || (c == '-' && chars.get(i + 1).is_some_and(|(_, d)| d.is_ascii_digit())) => {
+            c if c.is_ascii_digit()
+                || (c == '-' && chars.get(i + 1).is_some_and(|(_, d)| d.is_ascii_digit())) =>
+            {
                 let start = i;
                 i += 1;
                 while chars.get(i).is_some_and(|(_, d)| d.is_ascii_digit()) {
                     i += 1;
                 }
                 let s: String = chars[start..i].iter().map(|(_, c)| c).collect();
-                let n = s.parse().map_err(|_| Error::UnexpectedChar { ch: c, pos })?;
+                let n = s
+                    .parse()
+                    .map_err(|_| Error::UnexpectedChar { ch: c, pos })?;
                 out.push((Tok::Int(n), pos));
             }
             c if c.is_ascii_alphabetic() || c == '_' => {
                 let start = i;
-                while chars.get(i).is_some_and(|(_, d)| d.is_ascii_alphanumeric() || *d == '_') {
+                while chars
+                    .get(i)
+                    .is_some_and(|(_, d)| d.is_ascii_alphanumeric() || *d == '_')
+                {
                     i += 1;
                 }
                 let s: String = chars[start..i].iter().map(|(_, c)| c).collect();

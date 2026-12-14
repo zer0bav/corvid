@@ -51,8 +51,15 @@ pub fn escape_fence(content: &str) -> String {
 
 /// Wrap untrusted content in a delimited block. `id` is reduced to `[A-Za-z0-9_.:-]`.
 pub fn fence(id: &str, content: &str) -> String {
-    let id: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-')).take(64).collect();
-    format!("<{FENCE_TAG} id=\"{id}\">\n{}\n</{FENCE_TAG}>", escape_fence(content))
+    let id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
+        .take(64)
+        .collect();
+    format!(
+        "<{FENCE_TAG} id=\"{id}\">\n{}\n</{FENCE_TAG}>",
+        escape_fence(content)
+    )
 }
 
 fn secret_re() -> &'static Regex {
@@ -83,7 +90,10 @@ fn redact_value(name: &str, value: &str) -> String {
             .collect::<Vec<_>>()
             .join(";"),
         "set-cookie" => {
-            let (first, rest) = value.split_once(';').map(|(a, b)| (a, Some(b))).unwrap_or((value, None));
+            let (first, rest) = value
+                .split_once(';')
+                .map(|(a, b)| (a, Some(b)))
+                .unwrap_or((value, None));
             let first = match first.split_once('=') {
                 Some((k, _)) => format!("{k}=[redacted]"),
                 None => "[redacted]".to_string(),
@@ -104,7 +114,9 @@ fn redact_value(name: &str, value: &str) -> String {
 /// Hide the values of Cookie, Set-Cookie, Authorization and API-key headers (names kept).
 pub fn redact_secrets(text: &str) -> String {
     secret_re()
-        .replace_all(text, |c: &regex::Captures| format!("{}{}{}{}", &c[1], &c[2], &c[3], redact_value(&c[2], &c[4])))
+        .replace_all(text, |c: &regex::Captures| {
+            format!("{}{}{}{}", &c[1], &c[2], &c[3], redact_value(&c[2], &c[4]))
+        })
         .into_owned()
 }
 
@@ -122,16 +134,31 @@ fn cut_str(s: &str, max: usize) -> &str {
 /// Shrink a JSON value: long strings cut, long arrays keep their first items.
 fn shrink_json(v: &Value, max_str: usize, max_items: usize, depth: usize) -> Value {
     match v {
-        Value::String(s) if s.len() > max_str => Value::String(format!("{}…[{} more bytes]", cut_str(s, max_str), s.len() - cut_str(s, max_str).len())),
+        Value::String(s) if s.len() > max_str => Value::String(format!(
+            "{}…[{} more bytes]",
+            cut_str(s, max_str),
+            s.len() - cut_str(s, max_str).len()
+        )),
         Value::Array(a) => {
-            let mut out: Vec<Value> = a.iter().take(max_items).map(|x| shrink_json(x, max_str, max_items, depth + 1)).collect();
+            let mut out: Vec<Value> = a
+                .iter()
+                .take(max_items)
+                .map(|x| shrink_json(x, max_str, max_items, depth + 1))
+                .collect();
             if a.len() > max_items {
-                out.push(Value::String(format!("…[{} more items]", a.len() - max_items)));
+                out.push(Value::String(format!(
+                    "…[{} more items]",
+                    a.len() - max_items
+                )));
             }
             Value::Array(out)
         }
         Value::Object(o) if depth > 12 => Value::String(format!("{{…{} keys}}", o.len())),
-        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), shrink_json(x, max_str, max_items, depth + 1))).collect()),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, x)| (k.clone(), shrink_json(x, max_str, max_items, depth + 1)))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
@@ -149,7 +176,11 @@ pub fn clip_json(v: &Value, max: usize) -> String {
         }
     }
     let out = serde_json::to_string(&shrink_json(v, 20, 2, 0)).unwrap_or_default();
-    format!("{}…[JSON truncated, {} bytes total]", cut_str(&out, max), full.len())
+    format!(
+        "{}…[JSON truncated, {} bytes total]",
+        cut_str(&out, max),
+        full.len()
+    )
 }
 
 /// Render a raw HTTP message for the model in at most about `max` bytes: the head is kept
@@ -163,10 +194,16 @@ pub fn clip_http(raw: &[u8], max: usize) -> String {
     };
     let head_text = String::from_utf8_lossy(&raw[..end]).into_owned();
     if head_text.len() >= max {
-        return format!("{}\n…[head truncated, {} bytes total]", cut_str(&head_text, max), raw.len());
+        return format!(
+            "{}\n…[head truncated, {} bytes total]",
+            cut_str(&head_text, max),
+            raw.len()
+        );
     }
     let head = http::parse_head(raw);
-    let ct = head.as_ref().and_then(|h| h.header("content-type").map(str::to_string));
+    let ct = head
+        .as_ref()
+        .and_then(|h| h.header("content-type").map(str::to_string));
     let wire = &raw[end..];
     if wire.is_empty() {
         return head_text;
@@ -186,14 +223,21 @@ fn clip_body(ct: Option<&str>, body: &[u8], max: usize) -> String {
         return String::new();
     }
     if http::is_binary_body(ct, body) {
-        return format!("[binary {} bytes{}]", body.len(), ct.map(|c| format!(", {c}")).unwrap_or_default());
+        return format!(
+            "[binary {} bytes{}]",
+            body.len(),
+            ct.map(|c| format!(", {c}")).unwrap_or_default()
+        );
     }
     let text = String::from_utf8_lossy(body);
     if text.len() <= max {
         return text.into_owned();
     }
     let trimmed = text.trim_start();
-    if ct.is_some_and(|c| c.to_ascii_lowercase().contains("json")) || trimmed.starts_with('{') || trimmed.starts_with('[') {
+    if ct.is_some_and(|c| c.to_ascii_lowercase().contains("json"))
+        || trimmed.starts_with('{')
+        || trimmed.starts_with('[')
+    {
         if let Ok(v) = serde_json::from_str::<Value>(&text) {
             return clip_json(&v, max);
         }
@@ -205,11 +249,16 @@ fn clip_body(ct: Option<&str>, body: &[u8], max: usize) -> String {
 /// Drop the oldest non-system messages until the estimate fits `budget` (the last message always stays).
 /// The first kept non-system message is a user message, as Anthropic requires.
 pub fn fit_messages(msgs: Vec<AiMessage>, budget: usize) -> Vec<AiMessage> {
-    let total = |m: &[AiMessage]| m.iter().map(|x| estimate_tokens(&x.content) + 4).sum::<usize>();
+    let total = |m: &[AiMessage]| {
+        m.iter()
+            .map(|x| estimate_tokens(&x.content) + 4)
+            .sum::<usize>()
+    };
     if total(&msgs) <= budget {
         return msgs;
     }
-    let (system, mut rest): (Vec<AiMessage>, Vec<AiMessage>) = msgs.into_iter().partition(|m| m.role == "system");
+    let (system, mut rest): (Vec<AiMessage>, Vec<AiMessage>) =
+        msgs.into_iter().partition(|m| m.role == "system");
     let fixed = total(&system);
     let mut dropped = 0;
     while rest.len() > 1 && fixed + total(&rest) > budget {
@@ -223,7 +272,10 @@ pub fn fit_messages(msgs: Vec<AiMessage>, budget: usize) -> Vec<AiMessage> {
     let mut out = system;
     if dropped > 0 {
         if let Some(first) = rest.first_mut() {
-            first.content = format!("[{dropped} earlier message(s) omitted to fit the context budget]\n\n{}", first.content);
+            first.content = format!(
+                "[{dropped} earlier message(s) omitted to fit the context budget]\n\n{}",
+                first.content
+            );
         }
     }
     out.extend(rest);
@@ -233,7 +285,14 @@ pub fn fit_messages(msgs: Vec<AiMessage>, budget: usize) -> Vec<AiMessage> {
 fn item_tokens(it: &AgentItem) -> usize {
     match it {
         AgentItem::User(t) => estimate_tokens(t) + 4,
-        AgentItem::Assistant { text, calls } => estimate_tokens(text) + calls.iter().map(|c| estimate_tokens(&c.arguments.to_string()) + 10).sum::<usize>() + 4,
+        AgentItem::Assistant { text, calls } => {
+            estimate_tokens(text)
+                + calls
+                    .iter()
+                    .map(|c| estimate_tokens(&c.arguments.to_string()) + 10)
+                    .sum::<usize>()
+                + 4
+        }
         AgentItem::ToolResult { content, .. } => estimate_tokens(content) + 8,
     }
 }
@@ -247,7 +306,12 @@ pub fn fit_transcript(items: &[AgentItem], budget: usize, overhead: usize) -> Ve
     if total(&out) <= budget {
         return out;
     }
-    let result_idx: Vec<usize> = out.iter().enumerate().filter(|(_, i)| matches!(i, AgentItem::ToolResult { .. })).map(|(n, _)| n).collect();
+    let result_idx: Vec<usize> = out
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| matches!(i, AgentItem::ToolResult { .. }))
+        .map(|(n, _)| n)
+        .collect();
     let elide = result_idx.len().saturating_sub(KEEP_RECENT_RESULTS);
     for &n in &result_idx[..elide] {
         if total(&out) <= budget {
@@ -262,7 +326,12 @@ pub fn fit_transcript(items: &[AgentItem], budget: usize, overhead: usize) -> Ve
     }
     // Drop whole turns from the front, keeping at least the last one.
     while total(&out) > budget {
-        let starts: Vec<usize> = out.iter().enumerate().filter(|(_, i)| matches!(i, AgentItem::User(_))).map(|(n, _)| n).collect();
+        let starts: Vec<usize> = out
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| matches!(i, AgentItem::User(_)))
+            .map(|(n, _)| n)
+            .collect();
         if starts.len() < 2 {
             break;
         }
@@ -295,7 +364,10 @@ mod tests {
     fn redaction_plain_and_json_escaped() {
         let raw = "GET / HTTP/1.1\r\nHost: x\r\nCookie: sid=abc123; theme=dark\r\nAuthorization: Bearer eyJhbGciOi\r\nX-Api-Key: k-999\r\n\r\n";
         let r = redact_secrets(raw);
-        assert!(r.contains("Cookie: sid=[redacted]; theme=[redacted]\r\n"), "{r}");
+        assert!(
+            r.contains("Cookie: sid=[redacted]; theme=[redacted]\r\n"),
+            "{r}"
+        );
         assert!(r.contains("Authorization: Bearer [redacted]\r\n"));
         assert!(r.contains("X-Api-Key: [redacted]\r\n"));
         assert!(r.contains("Host: x"));
@@ -303,12 +375,21 @@ mod tests {
 
         let resp = "HTTP/1.1 200 OK\r\nSet-Cookie: session=s3cr3t; Path=/; HttpOnly\r\n\r\n";
         let r = redact_secrets(resp);
-        assert!(r.contains("Set-Cookie: session=[redacted]; Path=/; HttpOnly"), "{r}");
+        assert!(
+            r.contains("Set-Cookie: session=[redacted]; Path=/; HttpOnly"),
+            "{r}"
+        );
 
         let j = serde_json::to_string(&json!({ "raw_request": raw })).unwrap();
         let r = redact_secrets(&j);
-        assert!(!r.contains("abc123") && !r.contains("eyJhbGciOi") && !r.contains("k-999"), "{r}");
-        assert!(serde_json::from_str::<Value>(&r).is_ok(), "still valid JSON: {r}");
+        assert!(
+            !r.contains("abc123") && !r.contains("eyJhbGciOi") && !r.contains("k-999"),
+            "{r}"
+        );
+        assert!(
+            serde_json::from_str::<Value>(&r).is_ok(),
+            "still valid JSON: {r}"
+        );
         // An escaped quote inside a value does not end the redaction early.
         let j = serde_json::to_string(&json!({ "h": "Cookie: a=\"x\"secret\r\n" })).unwrap();
         assert!(!redact_secrets(&j).contains("secret"));
@@ -317,7 +398,10 @@ mod tests {
     #[test]
     fn http_clipping() {
         let body = json!({ "items": (0..500).map(|i| json!({ "id": i, "name": "x".repeat(300) })).collect::<Vec<_>>() }).to_string();
-        let raw = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
         let out = clip_http(raw.as_bytes(), 4000);
         assert!(out.starts_with("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"));
         assert!(out.len() <= 4200, "{}", out.len());
@@ -327,7 +411,10 @@ mod tests {
         bin.extend_from_slice(&[0x89, b'P', b'N', b'G', 0, 1, 2, 3]);
         assert!(clip_http(&bin, 1000).ends_with("[binary 8 bytes, image/png]"));
 
-        let text = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{}", "é".repeat(3000));
+        let text = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n{}",
+            "é".repeat(3000)
+        );
         let out = clip_http(text.as_bytes(), 1000);
         assert!(out.contains("truncated"));
     }
@@ -335,9 +422,15 @@ mod tests {
     #[test]
     fn message_and_transcript_budgets() {
         let msgs = vec![
-            AiMessage { role: "system".into(), content: "s".into() },
+            AiMessage {
+                role: "system".into(),
+                content: "s".into(),
+            },
             AiMessage::user("a".repeat(4000)),
-            AiMessage { role: "assistant".into(), content: "b".repeat(4000) },
+            AiMessage {
+                role: "assistant".into(),
+                content: "b".repeat(4000),
+            },
             AiMessage::user("last question"),
         ];
         let out = fit_messages(msgs, 500);
@@ -346,17 +439,31 @@ mod tests {
         assert!(out[1].content.ends_with("last question"));
         assert!(out[1].content.contains("omitted"));
 
-        let call = |id: &str| ToolCall { id: id.into(), name: "t".into(), arguments: json!({}) };
+        let call = |id: &str| ToolCall {
+            id: id.into(),
+            name: "t".into(),
+            arguments: json!({}),
+        };
         let mut items = vec![AgentItem::User("first".into())];
         for n in 0..8 {
-            items.push(AgentItem::Assistant { text: String::new(), calls: vec![call(&n.to_string())] });
-            items.push(AgentItem::ToolResult { call_id: n.to_string(), name: "t".into(), content: "r".repeat(4000), is_error: false });
+            items.push(AgentItem::Assistant {
+                text: String::new(),
+                calls: vec![call(&n.to_string())],
+            });
+            items.push(AgentItem::ToolResult {
+                call_id: n.to_string(),
+                name: "t".into(),
+                content: "r".repeat(4000),
+                is_error: false,
+            });
         }
         items.push(AgentItem::User("second".into()));
         // Elision alone suffices for a moderate budget.
         let out = fit_transcript(&items, 5000, 100);
         assert_eq!(out.len(), items.len());
-        assert!(matches!(&out[2], AgentItem::ToolResult { content, .. } if content.contains("elided")));
+        assert!(
+            matches!(&out[2], AgentItem::ToolResult { content, .. } if content.contains("elided"))
+        );
         assert!(matches!(&out[16], AgentItem::ToolResult { content, .. } if content.len() == 4000));
         // A tiny budget drops the first turn entirely.
         let out = fit_transcript(&items, 10, 0);

@@ -22,7 +22,14 @@ async fn read_request(sock: &mut tokio::net::TcpStream) -> (String, Vec<u8>) {
         buf.extend_from_slice(&tmp[..n]);
         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             let head = String::from_utf8_lossy(&buf[..i]).into_owned();
-            let len = head.to_lowercase().lines().find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+            let len = head
+                .to_lowercase()
+                .lines()
+                .find_map(|l| {
+                    l.strip_prefix("content-length:")
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                })
+                .unwrap_or(0);
             while buf.len() < i + 4 + len {
                 let n = sock.read(&mut tmp).await.unwrap_or(0);
                 if n == 0 {
@@ -85,15 +92,36 @@ fn ok(r: Result<Value, String>, what: &str) -> Value {
 async fn ai_tools_scope_guard_and_services() {
     let dir = std::env::temp_dir().join(format!("corvid-ai-tools-e2e-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let cfg = corvid_server::Config { listen: "127.0.0.1:0".parse().unwrap(), data_path: dir.join("data"), require_auth: false };
+    let cfg = corvid_server::Config {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        data_path: dir.join("data"),
+        require_auth: false,
+    };
     let (_ws, _proxy, svc, _api) = corvid_server::prepare(&cfg).await.unwrap();
 
     let port = target().await;
-    svc.save_scope(None, Scope { name: "lab".into(), allowlist: vec!["127.0.0.1".into()], denylist: vec!["127.0.0.1/admin/*".into()] }).await.unwrap();
+    svc.save_scope(
+        None,
+        Scope {
+            name: "lab".into(),
+            allowlist: vec!["127.0.0.1".into()],
+            denylist: vec!["127.0.0.1/admin/*".into()],
+        },
+    )
+    .await
+    .unwrap();
 
     // In scope: sent and stored.
     let raw = format!("GET /ok HTTP/1.1\nHost: 127.0.0.1:{port}\n\n");
-    let r = ok(call_tool(&svc, "send_request", &json!({ "host": "127.0.0.1", "port": port, "tls": false, "raw": raw })).await, "send in scope");
+    let r = ok(
+        call_tool(
+            &svc,
+            "send_request",
+            &json!({ "host": "127.0.0.1", "port": port, "tls": false, "raw": raw }),
+        )
+        .await,
+        "send in scope",
+    );
     assert!(r.to_string().contains("hello /ok"), "{r}");
 
     // Out of scope (other host, or a denied path): refused before any connection.
@@ -103,10 +131,21 @@ async fn ai_tools_scope_guard_and_services() {
     assert!(err.starts_with("blocked:"), "{err}");
 
     // An AI-created catch-all scope does not widen the AI's reach.
-    let s = ok(call_tool(&svc, "scope_create", &json!({ "name": "everything", "allowlist": ["*"] })).await, "scope_create");
+    let s = ok(
+        call_tool(
+            &svc,
+            "scope_create",
+            &json!({ "name": "everything", "allowlist": ["*"] }),
+        )
+        .await,
+        "scope_create",
+    );
     assert!(s["name"].as_str().unwrap().starts_with("[AI] "));
     assert!(call_tool(&svc, "send_request", &json!({ "host": "example.invalid", "port": port, "tls": false, "raw": "GET / HTTP/1.1\nHost: x\n\n" })).await.is_err());
-    let scopes = ok(call_tool(&svc, "scopes_list", &json!({})).await, "scopes_list");
+    let scopes = ok(
+        call_tool(&svc, "scopes_list", &json!({})).await,
+        "scopes_list",
+    );
     assert_eq!(scopes["scopes"].as_array().unwrap().len(), 2);
 
     // Automate and replay are guarded too.
@@ -115,21 +154,37 @@ async fn ai_tools_scope_guard_and_services() {
 
     // `localhost` is not in the lab scope; the explicit opt-in lets it through.
     let local = json!({ "host": "localhost", "port": port, "tls": false, "raw": "GET /local HTTP/1.1\nHost: localhost\n\n" });
-    assert!(call_tool(&svc, "send_request", &local).await.unwrap_err().starts_with("blocked:"));
+    assert!(call_tool(&svc, "send_request", &local)
+        .await
+        .unwrap_err()
+        .starts_with("blocked:"));
     let mut ai = svc.ai_config().await.unwrap();
     ai.allow_out_of_scope = true;
     svc.set_ai_config(ai.clone()).await.unwrap();
-    let r = ok(call_tool(&svc, "send_request", &local).await, "send with opt-in");
+    let r = ok(
+        call_tool(&svc, "send_request", &local).await,
+        "send with opt-in",
+    );
     assert!(r.to_string().contains("hello /local"), "{r}");
     ai.allow_out_of_scope = false;
     svc.set_ai_config(ai).await.unwrap();
 
     // List and get what was sent.
-    let list = ok(call_tool(&svc, "list_requests", &json!({ "limit": 10 })).await, "list_requests");
+    let list = ok(
+        call_tool(&svc, "list_requests", &json!({ "limit": 10 })).await,
+        "list_requests",
+    );
     let text = list.to_string();
     assert!(text.contains("/ok"), "{text}");
-    let id = list["requests"].as_array().and_then(|r| r.iter().find(|r| r["path"] == "/ok")).and_then(|r| r["id"].as_i64()).unwrap_or_else(|| panic!("no id in {list}"));
-    let got = ok(call_tool(&svc, "get_request", &json!({ "id": id })).await, "get_request");
+    let id = list["requests"]
+        .as_array()
+        .and_then(|r| r.iter().find(|r| r["path"] == "/ok"))
+        .and_then(|r| r["id"].as_i64())
+        .unwrap_or_else(|| panic!("no id in {list}"));
+    let got = ok(
+        call_tool(&svc, "get_request", &json!({ "id": id })).await,
+        "get_request",
+    );
     assert!(got.to_string().contains("hello /ok"), "{got}");
 
     // Smoke calls of the read-only newcomers.
@@ -141,7 +196,10 @@ async fn ai_tools_scope_guard_and_services() {
         ("ws_streams", json!({})),
         ("oob_interactions", json!({})),
         ("diff_responses", json!({ "a": id, "b": id })),
-        ("tamper_rule_test", json!({ "raw": "GET / HTTP/1.1\nHost: a\n\n", "section": "RequestHeader", "operation": { "Add": { "name": "X-T", "replacer": { "Term": "1" } } } })),
+        (
+            "tamper_rule_test",
+            json!({ "raw": "GET / HTTP/1.1\nHost: a\n\n", "section": "RequestHeader", "operation": { "Add": { "name": "X-T", "replacer": { "Term": "1" } } } }),
+        ),
     ] {
         ok(call_tool(&svc, name, &args).await, name);
     }
@@ -149,23 +207,50 @@ async fn ai_tools_scope_guard_and_services() {
         call_tool(&svc, "tamper_rule_create", &json!({ "name": "t", "section": "RequestHeader", "operation": { "Add": { "name": "X-T", "replacer": { "Term": "1" } } } })).await,
         "tamper_rule_create",
     );
-    assert!(rule.to_string().contains("false"), "created disabled: {rule}");
+    assert!(
+        rule.to_string().contains("false"),
+        "created disabled: {rule}"
+    );
 
     // HTTPQL suggestion: an invalid first answer is fed back once.
     let calls = Arc::new(AtomicUsize::new(0));
-    let llm = scripted_llm(vec!["req.nope.eq:1", "```\nreq.host.cont:\"api\" AND resp.code.gte:400\n```"], calls.clone()).await;
-    svc.set_ai_config(AiConfig { enabled: true, provider: "openai".into(), base_url: format!("http://127.0.0.1:{llm}"), ..Default::default() }).await.unwrap();
+    let llm = scripted_llm(
+        vec![
+            "req.nope.eq:1",
+            "```\nreq.host.cont:\"api\" AND resp.code.gte:400\n```",
+        ],
+        calls.clone(),
+    )
+    .await;
+    svc.set_ai_config(AiConfig {
+        enabled: true,
+        provider: "openai".into(),
+        base_url: format!("http://127.0.0.1:{llm}"),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
     let q = svc.ai_suggest_httpql("API errors").await.unwrap();
     assert_eq!(q, "req.host.cont:\"api\" AND resp.code.gte:400");
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let usage = svc.ai_usage().await.unwrap();
-    assert_eq!((usage.prompt_tokens, usage.completion_tokens, usage.requests), (20, 6, 2));
+    assert_eq!(
+        (usage.prompt_tokens, usage.completion_tokens, usage.requests),
+        (20, 6, 2)
+    );
 
     // Saved conversations.
     let c = svc.create_ai_conversation("", "agent").await.unwrap();
-    svc.append_ai_message(c.id, "user", "hi", None).await.unwrap();
-    svc.append_ai_message(c.id, "assistant", "hello", Some("[]")).await.unwrap();
-    assert!(svc.append_ai_message(c.id, "wizard", "x", None).await.is_err());
+    svc.append_ai_message(c.id, "user", "hi", None)
+        .await
+        .unwrap();
+    svc.append_ai_message(c.id, "assistant", "hello", Some("[]"))
+        .await
+        .unwrap();
+    assert!(svc
+        .append_ai_message(c.id, "wizard", "x", None)
+        .await
+        .is_err());
     svc.rename_ai_conversation(c.id, "first").await.unwrap();
     let full = svc.ai_conversation(c.id).await.unwrap().unwrap();
     assert_eq!(full.info.title, "first");

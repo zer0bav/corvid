@@ -81,10 +81,16 @@ pub struct AssistantPage {
 impl AssistantPage {
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let chat = cx.new(|cx| AiChat::new(backend.clone(), false, window, cx));
-        let provider = cx.new(|cx| InputState::new(window, cx).placeholder("openai, ollama or anthropic"));
-        let base_url = cx.new(|cx| InputState::new(window, cx).placeholder("https://api.openai.com"));
+        let provider =
+            cx.new(|cx| InputState::new(window, cx).placeholder("openai, ollama or anthropic"));
+        let base_url =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://api.openai.com"));
         let model = cx.new(|cx| InputState::new(window, cx).placeholder("gpt-4o-mini"));
-        let api_key = cx.new(|cx| InputState::new(window, cx).placeholder("API key (leave blank to keep stored)").masked(true));
+        let api_key = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("API key (leave blank to keep stored)")
+                .masked(true)
+        });
         let max_tokens = cx.new(|cx| InputState::new(window, cx).placeholder("1024"));
         let temperature = cx.new(|cx| InputState::new(window, cx).placeholder("0.2"));
         let context_budget = cx.new(|cx| InputState::new(window, cx).placeholder("32000"));
@@ -92,13 +98,20 @@ impl AssistantPage {
         let system_prompt = cx.new(|cx| EditorState::new(window, cx).soft_wrap(true));
         let req_id = cx.new(|cx| InputState::new(window, cx).placeholder("request #id"));
         let mcp_name = cx.new(|cx| InputState::new(window, cx).placeholder("name"));
-        let mcp_target = cx.new(|cx| InputState::new(window, cx).placeholder("http://127.0.0.1:3000/mcp"));
-        let mcp_extra = cx.new(|cx| InputState::new(window, cx).placeholder("Headers, ; separated (Authorization: Bearer …)"));
-        let subs = vec![cx.subscribe_in(&req_id, window, |this, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
-                this.ask_id(AskKind::Explain, window, cx);
-            }
-        })];
+        let mcp_target =
+            cx.new(|cx| InputState::new(window, cx).placeholder("http://127.0.0.1:3000/mcp"));
+        let mcp_extra = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Headers, ; separated (Authorization: Bearer …)")
+        });
+        let subs =
+            vec![
+                cx.subscribe_in(&req_id, window, |this, _, ev: &InputEvent, window, cx| {
+                    if let InputEvent::PressEnter { .. } = ev {
+                        this.ask_id(AskKind::Explain, window, cx);
+                    }
+                }),
+            ];
         let mut this = AssistantPage {
             backend,
             chat,
@@ -143,7 +156,9 @@ impl AssistantPage {
 
     fn reload_config(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.ai_config().await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.ai_config().await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -179,7 +194,9 @@ impl AssistantPage {
 
     fn reload_scopes(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.scopes().await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.scopes().await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -194,7 +211,9 @@ impl AssistantPage {
 
     fn reload_usage(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.ai_usage().await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.ai_usage().await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -207,7 +226,9 @@ impl AssistantPage {
 
     fn reset_usage(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.reset_ai_usage().await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.reset_ai_usage().await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -225,24 +246,62 @@ impl AssistantPage {
     /// The config as typed in the panel (not saved).
     fn draft(&self, enabled: bool, cx: &App) -> AiConfig {
         let key_input = self.api_key.read(cx).value().trim().to_string();
-        let base_url = self.base_url.read(cx).value().trim().trim_end_matches('/').to_string();
+        let base_url = self
+            .base_url
+            .read(cx)
+            .value()
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
         let mut cfg = AiConfig {
             enabled,
             provider: self.provider.read(cx).value().trim().to_lowercase(),
             // Keep the stored key when the field is left blank (dropped when the
             // base URL moves to another host).
-            api_key: corvid_service::ai::carry_api_key(&self.cfg, &base_url, Some(key_input).filter(|k| !k.is_empty())),
+            api_key: corvid_service::ai::carry_api_key(
+                &self.cfg,
+                &base_url,
+                Some(key_input).filter(|k| !k.is_empty()),
+            ),
             base_url,
             model: self.model.read(cx).value().trim().to_string(),
-            max_tokens: self.max_tokens.read(cx).value().trim().parse().unwrap_or(self.cfg.max_tokens).clamp(1, 200_000),
-            temperature: self.temperature.read(cx).value().trim().parse().unwrap_or(self.cfg.temperature).clamp(0.0, 2.0),
+            max_tokens: self
+                .max_tokens
+                .read(cx)
+                .value()
+                .trim()
+                .parse()
+                .unwrap_or(self.cfg.max_tokens)
+                .clamp(1, 200_000),
+            temperature: self
+                .temperature
+                .read(cx)
+                .value()
+                .trim()
+                .parse()
+                .unwrap_or(self.cfg.temperature)
+                .clamp(0.0, 2.0),
             system_prompt: self.system_prompt.read(cx).value().to_string(),
             scope_ids: self.scope_ids.clone(),
             allow_out_of_scope: self.allow_out_of_scope,
             redact_secrets: self.redact_secrets,
             use_upstream_proxy: self.use_upstream_proxy,
-            context_budget: self.context_budget.read(cx).value().trim().parse().unwrap_or(self.cfg.context_budget).min(2_000_000),
-            max_retries: self.max_retries.read(cx).value().trim().parse().unwrap_or(self.cfg.max_retries).min(10),
+            context_budget: self
+                .context_budget
+                .read(cx)
+                .value()
+                .trim()
+                .parse()
+                .unwrap_or(self.cfg.context_budget)
+                .min(2_000_000),
+            max_retries: self
+                .max_retries
+                .read(cx)
+                .value()
+                .trim()
+                .parse()
+                .unwrap_or(self.cfg.max_retries)
+                .min(10),
         };
         if cfg.provider.is_empty() {
             cfg.provider = "openai".into();
@@ -253,7 +312,9 @@ impl AssistantPage {
     fn save(&mut self, enabled: bool, cx: &mut Context<Self>) {
         let cfg = self.draft(enabled, cx);
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.set_ai_config(cfg).await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.set_ai_config(cfg).await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -281,13 +342,17 @@ impl AssistantPage {
         self.error = None;
         cx.notify();
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.ai_models_for(&cfg).await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.ai_models_for(&cfg).await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
                 this.detecting = false;
                 match r {
-                    Ok(list) if list.is_empty() => this.error = Some("The endpoint listed no models".into()),
+                    Ok(list) if list.is_empty() => {
+                        this.error = Some("The endpoint listed no models".into())
+                    }
                     Ok(list) => this.models = list,
                     Err(e) => this.error = Some(format!("Could not list models: {e}").into()),
                 }
@@ -299,19 +364,34 @@ impl AssistantPage {
 
     /// Ask about the request whose id is in the toolbar.
     fn ask_id(&mut self, kind: AskKind, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(id) = self.req_id.read(cx).value().trim().trim_start_matches('#').parse::<i64>() else {
+        let Ok(id) = self
+            .req_id
+            .read(cx)
+            .value()
+            .trim()
+            .trim_start_matches('#')
+            .parse::<i64>()
+        else {
             self.error = Some("Enter a numeric request id".into());
             cx.notify();
             return;
         };
         self.error = None;
-        self.chat.update(cx, |c, cx| c.ask(Attachment::request(id, ""), kind.prompt().to_string(), window, cx));
+        self.chat.update(cx, |c, cx| {
+            c.ask(
+                Attachment::request(id, ""),
+                kind.prompt().to_string(),
+                window,
+                cx,
+            )
+        });
         cx.notify();
     }
 
     /// Analyze a stored request in this page's chat (History's "Analyze with AI").
     pub fn analyze_request_id(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        self.req_id.update(cx, |s, cx| s.set_value(id.to_string(), window, cx));
+        self.req_id
+            .update(cx, |s, cx| s.set_value(id.to_string(), window, cx));
         self.ask_id(AskKind::FindVulns, window, cx);
     }
 
@@ -527,9 +607,23 @@ impl AssistantPage {
             .child(ui::caption(text))
             .child(div().flex_1())
             .when(has, |el| {
-                el.child(Button::new("ai-usage-reset").ghost().xsmall().icon(IconName::RotateCcw).label("Reset usage").on_click(cx.listener(|_, _, window, cx| {
-                    ui::confirm(window, cx, "Reset AI usage?", "The token counters for this project are set back to zero.", "Reset", |this, _, cx| this.reset_usage(cx));
-                })))
+                el.child(
+                    Button::new("ai-usage-reset")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::RotateCcw)
+                        .label("Reset usage")
+                        .on_click(cx.listener(|_, _, window, cx| {
+                            ui::confirm(
+                                window,
+                                cx,
+                                "Reset AI usage?",
+                                "The token counters for this project are set back to zero.",
+                                "Reset",
+                                |this, _, cx| this.reset_usage(cx),
+                            );
+                        })),
+                )
             })
     }
 
@@ -539,7 +633,9 @@ impl AssistantPage {
 
     fn reload_mcp(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.mcp_servers().await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.mcp_servers().await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -554,7 +650,9 @@ impl AssistantPage {
 
     fn save_mcp(&mut self, list: Vec<McpServerConfig>, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.set_mcp_servers(list).await.map_err(|e| e.to_string()) });
+        let fut = self
+            .backend
+            .call(async move { svc.set_mcp_servers(list).await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -576,7 +674,14 @@ impl AssistantPage {
     fn add_mcp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.mcp_name.read(cx).value().trim().to_string();
         let target = self.mcp_target.read(cx).value().trim().to_string();
-        let extra: Vec<String> = self.mcp_extra.read(cx).value().split(';').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        let extra: Vec<String> = self
+            .mcp_extra
+            .read(cx)
+            .value()
+            .split(';')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
         if name.is_empty() || target.is_empty() {
             self.error = Some("An MCP server needs a name and a URL or command".into());
             cx.notify();
@@ -592,7 +697,12 @@ impl AssistantPage {
             command: if stdio { target } else { String::new() },
             env: if stdio { extra } else { Vec::new() },
         };
-        let mut list: Vec<McpServerConfig> = self.mcp.iter().filter(|s| s.name != name).cloned().collect();
+        let mut list: Vec<McpServerConfig> = self
+            .mcp
+            .iter()
+            .filter(|s| s.name != name)
+            .cloned()
+            .collect();
         list.push(cfg);
         for s in [&self.mcp_name, &self.mcp_target, &self.mcp_extra] {
             s.update(cx, |s, cx| s.set_value("", window, cx));
@@ -602,7 +712,9 @@ impl AssistantPage {
     }
 
     fn test_mcp(&mut self, name: String, cx: &mut Context<Self>) {
-        let Some(cfg) = self.mcp.iter().find(|s| s.name == name).cloned() else { return };
+        let Some(cfg) = self.mcp.iter().find(|s| s.name == name).cloned() else {
+            return;
+        };
         self.mcp_testing = Some(name.clone());
         cx.notify();
         let svc = self.backend.service();
@@ -734,45 +846,90 @@ impl AssistantPage {
 impl Render for AssistantPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(cfg) = self.pending_fill.take() {
-            self.provider.update(cx, |s, cx| s.set_value(cfg.provider.clone(), window, cx));
-            self.base_url.update(cx, |s, cx| s.set_value(cfg.base_url.clone(), window, cx));
-            self.model.update(cx, |s, cx| s.set_value(cfg.model.clone(), window, cx));
-            self.max_tokens.update(cx, |s, cx| s.set_value(cfg.max_tokens.to_string(), window, cx));
-            self.temperature.update(cx, |s, cx| s.set_value(format!("{}", cfg.temperature), window, cx));
-            let budget = if cfg.context_budget == 0 { String::new() } else { cfg.context_budget.to_string() };
-            self.context_budget.update(cx, |s, cx| s.set_value(budget, window, cx));
-            self.max_retries.update(cx, |s, cx| s.set_value(cfg.max_retries.to_string(), window, cx));
-            self.system_prompt.update(cx, |e, cx| e.set_value(cfg.system_prompt.clone(), window, cx));
+            self.provider
+                .update(cx, |s, cx| s.set_value(cfg.provider.clone(), window, cx));
+            self.base_url
+                .update(cx, |s, cx| s.set_value(cfg.base_url.clone(), window, cx));
+            self.model
+                .update(cx, |s, cx| s.set_value(cfg.model.clone(), window, cx));
+            self.max_tokens.update(cx, |s, cx| {
+                s.set_value(cfg.max_tokens.to_string(), window, cx)
+            });
+            self.temperature.update(cx, |s, cx| {
+                s.set_value(format!("{}", cfg.temperature), window, cx)
+            });
+            let budget = if cfg.context_budget == 0 {
+                String::new()
+            } else {
+                cfg.context_budget.to_string()
+            };
+            self.context_budget
+                .update(cx, |s, cx| s.set_value(budget, window, cx));
+            self.max_retries.update(cx, |s, cx| {
+                s.set_value(cfg.max_retries.to_string(), window, cx)
+            });
+            self.system_prompt.update(cx, |e, cx| {
+                e.set_value(cfg.system_prompt.clone(), window, cx)
+            });
         }
         if let Some((prov, url, model)) = self.preset.take() {
-            self.provider.update(cx, |s, cx| s.set_value(prov, window, cx));
-            self.base_url.update(cx, |s, cx| s.set_value(url, window, cx));
-            self.model.update(cx, |s, cx| s.set_value(model, window, cx));
+            self.provider
+                .update(cx, |s, cx| s.set_value(prov, window, cx));
+            self.base_url
+                .update(cx, |s, cx| s.set_value(url, window, cx));
+            self.model
+                .update(cx, |s, cx| s.set_value(model, window, cx));
         }
         if let Some(model) = self.pending_model.take() {
-            self.model.update(cx, |s, cx| s.set_value(model, window, cx));
+            self.model
+                .update(cx, |s, cx| s.set_value(model, window, cx));
         }
         let ready = self.ready();
         let status = if ready {
-            (format!("{} · {}", self.cfg.provider, self.cfg.model), theme::OK)
+            (
+                format!("{} · {}", self.cfg.provider, self.cfg.model),
+                theme::OK,
+            )
         } else if self.cfg.enabled {
             ("Enabled, but no API key set".to_string(), theme::WARN)
         } else {
             ("Disabled".to_string(), theme::FG_FAINT)
         };
-        let tip = if ready { "Ask about this request in the chat below" } else { ai_ui::NOT_CONFIGURED };
+        let tip = if ready {
+            "Ask about this request in the chat below"
+        } else {
+            ai_ui::NOT_CONFIGURED
+        };
         v_flex()
             .size_full()
             .min_h_0()
             .child(
                 ui::toolbar()
-                    .child(h_flex().gap_1().items_center().child(div().size(px(7.)).bg(c(status.1))).child(ui::tag(status.0, c(status.1))))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(div().size(px(7.)).bg(c(status.1)))
+                            .child(ui::tag(status.0, c(status.1))),
+                    )
                     .child(div().flex_1())
-                    .child(div().w(px(130.)).child(Input::new(&self.req_id).small().prefix(ui::caption("#"))))
+                    .child(
+                        div()
+                            .w(px(130.))
+                            .child(Input::new(&self.req_id).small().prefix(ui::caption("#"))),
+                    )
                     .children(AskKind::ALL.into_iter().enumerate().map(|(i, kind)| {
                         ai_ui::ai_button(("ai-ask", i), kind.label(), ready)
-                            .tooltip(ui::tip(if ready { kind.tooltip().replace("Open the AI panel and ", "") } else { tip.to_string() }))
-                            .when(ready, |el| el.on_click(cx.listener(move |this, _, window, cx| this.ask_id(kind, window, cx))))
+                            .tooltip(ui::tip(if ready {
+                                kind.tooltip().replace("Open the AI panel and ", "")
+                            } else {
+                                tip.to_string()
+                            }))
+                            .when(ready, |el| {
+                                el.on_click(cx.listener(move |this, _, window, cx| {
+                                    this.ask_id(kind, window, cx)
+                                }))
+                            })
                     }))
                     .child(div().w(px(1.)).h(px(20.)).bg(c(theme::LINE)))
                     .child(
@@ -780,7 +937,10 @@ impl Render for AssistantPage {
                             .ghost()
                             .small()
                             .icon(IconName::Server)
-                            .label(format!("MCP servers ({})", self.mcp.iter().filter(|s| s.enabled).count()))
+                            .label(format!(
+                                "MCP servers ({})",
+                                self.mcp.iter().filter(|s| s.enabled).count()
+                            ))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_tools = !this.show_tools;
                                 cx.notify();
@@ -791,7 +951,11 @@ impl Render for AssistantPage {
                             .ghost()
                             .small()
                             .icon(IconName::Settings2)
-                            .label(if self.show_config { "Hide setup" } else { "Setup" })
+                            .label(if self.show_config {
+                                "Hide setup"
+                            } else {
+                                "Setup"
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.show_config {
                                     this.show_config = false;

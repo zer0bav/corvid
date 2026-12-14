@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use async_graphql::{Context, Enum, InputObject, Object, Result, SimpleObject, Subscription, ID};
-use futures::{Stream, StreamExt};
 use corvid_proxy::Event;
 use corvid_store::{PageArgs, Project, RequestRow, ResponseRow};
+use futures::{Stream, StreamExt};
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::scalars::{Blob, Port, Snapshot, Timestamp, Uri};
@@ -111,7 +111,12 @@ pub struct Request {
 impl Request {
     /// A request held by intercept (not stored yet), shown from its raw bytes.
     /// Its id is 0 and it has no response.
-    pub fn held(target: &corvid_proxy::Target, raw: Vec<u8>, created_at: &str, project: Arc<Project>) -> Self {
+    pub fn held(
+        target: &corvid_proxy::Target,
+        raw: Vec<u8>,
+        created_at: &str,
+        project: Arc<Project>,
+    ) -> Self {
         let (method, path, query) = match corvid_core::http::parse_head(&raw) {
             Some(h) => {
                 let (path, query) = corvid_core::split_target(h.target());
@@ -139,7 +144,11 @@ impl Request {
             annotation: None,
             response: None,
         };
-        Request { row, project, held_raw: Some(raw) }
+        Request {
+            row,
+            project,
+            held_raw: Some(raw),
+        }
     }
 }
 
@@ -194,13 +203,20 @@ impl Request {
         Ok(Blob(self.project.raw(self.row.raw_id).await.map_err(db)?))
     }
     async fn response(&self) -> Option<Response> {
-        self.row.response.clone().map(|row| Response { row, project: self.project.clone(), held_raw: None })
+        self.row.response.clone().map(|row| Response {
+            row,
+            project: self.project.clone(),
+            held_raw: None,
+        })
     }
     async fn edits(&self) -> Vec<Request> {
         Vec::new()
     }
     async fn metadata(&self) -> RequestMetadata {
-        RequestMetadata { id: ID(self.row.id.to_string()), color: self.row.color.clone() }
+        RequestMetadata {
+            id: ID(self.row.id.to_string()),
+            color: self.row.color.clone(),
+        }
     }
     /// Free-text note (Corvid extension; stored in the `annotation` column).
     async fn note(&self) -> Option<&str> {
@@ -218,7 +234,9 @@ pub struct Response {
 impl Response {
     /// A response held by intercept (not stored yet), shown from its raw bytes. Its id is 0.
     pub fn held(raw: Vec<u8>, created_at: &str, project: Arc<Project>) -> Self {
-        let status = corvid_core::http::parse_head(&raw).map(|h| h.status() as i64).unwrap_or(0);
+        let status = corvid_core::http::parse_head(&raw)
+            .map(|h| h.status() as i64)
+            .unwrap_or(0);
         let row = ResponseRow {
             id: 0,
             status_code: status,
@@ -229,7 +247,11 @@ impl Response {
             raw_id: 0,
             created_at: created_at.to_string(),
         };
-        Response { row, project, held_raw: Some(raw) }
+        Response {
+            row,
+            project,
+            held_raw: Some(raw),
+        }
     }
 }
 
@@ -318,7 +340,10 @@ impl RequestConnection {
         Snapshot(self.snapshot)
     }
     async fn count(&self) -> Count {
-        Count { value: clamp_i32(self.count), snapshot: Snapshot(self.snapshot) }
+        Count {
+            value: clamp_i32(self.count),
+            snapshot: Snapshot(self.snapshot),
+        }
     }
 }
 
@@ -329,8 +354,14 @@ pub struct RequestsQuery;
 impl RequestsQuery {
     async fn request(&self, ctx: &Context<'_>, id: ID) -> Result<Option<Request>> {
         let project = project(ctx).await?;
-        let Ok(id) = id.parse::<i64>() else { return Ok(None) };
-        Ok(project.request(id).await.map_err(db)?.map(|row| Request { row, project, held_raw: None }))
+        let Ok(id) = id.parse::<i64>() else {
+            return Ok(None);
+        };
+        Ok(project.request(id).await.map_err(db)?.map(|row| Request {
+            row,
+            project,
+            held_raw: None,
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -367,7 +398,14 @@ impl RequestsQuery {
             edges: page
                 .items
                 .into_iter()
-                .map(|(cursor, row)| RequestEdge { node: Request { row, project: project.clone(), held_raw: None }, cursor })
+                .map(|(cursor, row)| RequestEdge {
+                    node: Request {
+                        row,
+                        project: project.clone(),
+                        held_raw: None,
+                    },
+                    cursor,
+                })
                 .collect(),
         })
     }
@@ -389,23 +427,59 @@ pub struct RequestsMutation;
 
 #[Object]
 impl RequestsMutation {
-    async fn update_request_metadata(&self, ctx: &Context<'_>, id: ID, input: UpdateRequestMetadataInput) -> Result<UpdateRequestMetadataPayload> {
+    async fn update_request_metadata(
+        &self,
+        ctx: &Context<'_>,
+        id: ID,
+        input: UpdateRequestMetadataInput,
+    ) -> Result<UpdateRequestMetadataPayload> {
         let project = project(ctx).await?;
-        let Ok(n) = id.parse::<i64>() else { return Ok(UpdateRequestMetadataPayload { metadata: None, snapshot: None }) };
-        let Some(row) = project.request(n).await.map_err(db)? else {
-            return Ok(UpdateRequestMetadataPayload { metadata: None, snapshot: None });
+        let Ok(n) = id.parse::<i64>() else {
+            return Ok(UpdateRequestMetadataPayload {
+                metadata: None,
+                snapshot: None,
+            });
         };
-        project.set_request_metadata(n, input.color.as_deref(), row.annotation.as_deref()).await.map_err(db)?;
-        Ok(UpdateRequestMetadataPayload { metadata: Some(RequestMetadata { id, color: input.color }), snapshot: Some(Snapshot(n)) })
+        let Some(row) = project.request(n).await.map_err(db)? else {
+            return Ok(UpdateRequestMetadataPayload {
+                metadata: None,
+                snapshot: None,
+            });
+        };
+        project
+            .set_request_metadata(n, input.color.as_deref(), row.annotation.as_deref())
+            .await
+            .map_err(db)?;
+        Ok(UpdateRequestMetadataPayload {
+            metadata: Some(RequestMetadata {
+                id,
+                color: input.color,
+            }),
+            snapshot: Some(Snapshot(n)),
+        })
     }
 
     /// Set the free-text note on a request (Corvid extension).
-    async fn set_request_note(&self, ctx: &Context<'_>, id: ID, note: Option<String>) -> Result<SetRequestNotePayload> {
+    async fn set_request_note(
+        &self,
+        ctx: &Context<'_>,
+        id: ID,
+        note: Option<String>,
+    ) -> Result<SetRequestNotePayload> {
         let project = project(ctx).await?;
-        let Ok(n) = id.parse::<i64>() else { return Ok(SetRequestNotePayload { request: None }) };
+        let Ok(n) = id.parse::<i64>() else {
+            return Ok(SetRequestNotePayload { request: None });
+        };
         let note = note.filter(|s| !s.is_empty());
-        project.set_request_note(n, note.as_deref()).await.map_err(db)?;
-        let request = project.request(n).await.map_err(db)?.map(|row| Request { row, project: project.clone(), held_raw: None });
+        project
+            .set_request_note(n, note.as_deref())
+            .await
+            .map_err(db)?;
+        let request = project.request(n).await.map_err(db)?.map(|row| Request {
+            row,
+            project: project.clone(),
+            held_raw: None,
+        });
         Ok(SetRequestNotePayload { request })
     }
 }
@@ -424,14 +498,21 @@ impl RequestChangePayload {
     fn edge(&self) -> RequestEdge {
         RequestEdge {
             cursor: corvid_store::Cursor::from_id(self.edge_row.id).encode(),
-            node: Request { row: self.edge_row.clone(), project: self.project.clone(), held_raw: None },
+            node: Request {
+                row: self.edge_row.clone(),
+                project: self.project.clone(),
+                held_raw: None,
+            },
         }
     }
 }
 
 #[Object(name = "CreatedRequestPayload")]
 impl RequestChangePayload {
-    async fn request_edge(&self, #[graphql(name = "order")] _order: Option<RequestResponseOrderInput>) -> RequestEdge {
+    async fn request_edge(
+        &self,
+        #[graphql(name = "order")] _order: Option<RequestResponseOrderInput>,
+    ) -> RequestEdge {
         self.edge()
     }
     async fn snapshot(&self) -> Snapshot {
@@ -443,7 +524,10 @@ pub struct UpdatedRequestPayload(RequestChangePayload);
 
 #[Object]
 impl UpdatedRequestPayload {
-    async fn request_edge(&self, #[graphql(name = "order")] _order: Option<RequestResponseOrderInput>) -> RequestEdge {
+    async fn request_edge(
+        &self,
+        #[graphql(name = "order")] _order: Option<RequestResponseOrderInput>,
+    ) -> RequestEdge {
         self.0.edge()
     }
     async fn snapshot(&self) -> Snapshot {
@@ -469,18 +553,32 @@ fn request_events(
         let filter = filter.clone();
         async move {
             let (project_id, request_id) = match ev.ok()? {
-                Event::RequestCreated { project_id, request_id } if !on_response => (project_id, request_id),
-                Event::ResponseCreated { project_id, request_id, .. } if on_response => (project_id, request_id),
+                Event::RequestCreated {
+                    project_id,
+                    request_id,
+                } if !on_response => (project_id, request_id),
+                Event::ResponseCreated {
+                    project_id,
+                    request_id,
+                    ..
+                } if on_response => (project_id, request_id),
                 _ => return None,
             };
             let project = workspace.current().await.filter(|p| p.id == project_id)?;
             if let Some(f) = &filter {
-                if !project.request_matches(request_id, f, &presets).await.ok()? {
+                if !project
+                    .request_matches(request_id, f, &presets)
+                    .await
+                    .ok()?
+                {
                     return None;
                 }
             }
             let row = project.request(request_id).await.ok()??;
-            Some(RequestChangePayload { edge_row: row, project })
+            Some(RequestChangePayload {
+                edge_row: row,
+                project,
+            })
         }
     })
 }

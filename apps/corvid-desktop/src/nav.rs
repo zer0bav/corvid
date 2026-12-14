@@ -38,19 +38,61 @@ pub struct NavGroup {
 }
 
 pub const NAV: &[NavGroup] = &[
-    NavGroup { label: "Overview", pages: &[Page::Dashboard, Page::Sitemap, Page::Scopes, Page::Filters] },
-    NavGroup { label: "Proxy", pages: &[Page::Intercept, Page::History, Page::WsHistory, Page::MatchReplace] },
-    NavGroup { label: "Testing", pages: &[Page::Replay, Page::Automate, Page::Decoder, Page::Comparer, Page::Sequencer, Page::ParamDiscovery, Page::Oob] },
-    NavGroup { label: "AI", pages: &[Page::Assistant, Page::Intel] },
-    NavGroup { label: "Logging", pages: &[Page::Search, Page::Findings, Page::Exports] },
-    NavGroup { label: "Workflows", pages: &[Page::Workflows] },
-    NavGroup { label: "Workspace", pages: &[Page::Projects, Page::Environment, Page::Files, Page::Plugins, Page::Settings] },
+    NavGroup {
+        label: "Overview",
+        pages: &[Page::Dashboard, Page::Sitemap, Page::Scopes, Page::Filters],
+    },
+    NavGroup {
+        label: "Proxy",
+        pages: &[
+            Page::Intercept,
+            Page::History,
+            Page::WsHistory,
+            Page::MatchReplace,
+        ],
+    },
+    NavGroup {
+        label: "Testing",
+        pages: &[
+            Page::Replay,
+            Page::Automate,
+            Page::Decoder,
+            Page::Comparer,
+            Page::Sequencer,
+            Page::ParamDiscovery,
+            Page::Oob,
+        ],
+    },
+    NavGroup {
+        label: "AI",
+        pages: &[Page::Assistant, Page::Intel],
+    },
+    NavGroup {
+        label: "Logging",
+        pages: &[Page::Search, Page::Findings, Page::Exports],
+    },
+    NavGroup {
+        label: "Workflows",
+        pages: &[Page::Workflows],
+    },
+    NavGroup {
+        label: "Workspace",
+        pages: &[
+            Page::Projects,
+            Page::Environment,
+            Page::Files,
+            Page::Plugins,
+            Page::Settings,
+        ],
+    },
 ];
 
 impl Page {
     /// Resolve a page from a short key (for the `CORVID_PAGE` dev override).
     pub fn from_key(key: &str) -> Option<Page> {
-        NAV.iter().flat_map(|g| g.pages).copied().find(|p| p.label().eq_ignore_ascii_case(key) || format!("{p:?}").eq_ignore_ascii_case(key))
+        NAV.iter().flat_map(|g| g.pages).copied().find(|p| {
+            p.label().eq_ignore_ascii_case(key) || format!("{p:?}").eq_ignore_ascii_case(key)
+        })
     }
 
     pub fn label(self) -> &'static str {
@@ -135,7 +177,9 @@ impl Page {
             Page::ParamDiscovery => "Find hidden parameters a server accepts",
             Page::Oob => "Catch out-of-band DNS and HTTP callbacks",
             Page::Assistant => "Ask the AI about requests, findings and payloads",
-            Page::Intel => "Local model of your traffic: predicted endpoints, risky requests, anomalies",
+            Page::Intel => {
+                "Local model of your traffic: predicted endpoints, risky requests, anomalies"
+            }
             Page::Search => "Full-text search over stored traffic",
             Page::Findings => "Issues reported by you, the scanner and workflows",
             Page::Exports => "Export traffic as cURL, Python, HAR, JSON or CSV",
@@ -150,6 +194,9 @@ impl Page {
 
     /// Group label the page sits under in the sidebar.
     pub fn group(self) -> &'static str {
-        NAV.iter().find(|g| g.pages.contains(&self)).map(|g| g.label).unwrap_or("")
+        NAV.iter()
+            .find(|g| g.pages.contains(&self))
+            .map(|g| g.label)
+            .unwrap_or("")
     }
 }

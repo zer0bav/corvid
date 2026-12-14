@@ -3,10 +3,10 @@
 use std::sync::Weak;
 
 use chrono::Utc;
-use futures::future::BoxFuture;
 use corvid_core::{Alteration, Source};
 use corvid_httpql::{MessageView, ResponseView};
 use corvid_proxy::{Hooks, Target, Verdict};
+use futures::future::BoxFuture;
 
 use crate::intercept::{Decision, Kind, Pending};
 use crate::{scope, tamper, Service, ServiceEvent, Snapshot};
@@ -23,7 +23,13 @@ impl Hooks for ServiceHooks {
         })
     }
 
-    fn response<'a>(&'a self, target: &'a Target, request_id: Option<i64>, request: &'a [u8], raw: Vec<u8>) -> BoxFuture<'a, Verdict> {
+    fn response<'a>(
+        &'a self,
+        target: &'a Target,
+        request_id: Option<i64>,
+        request: &'a [u8],
+        raw: Vec<u8>,
+    ) -> BoxFuture<'a, Verdict> {
         Box::pin(async move {
             match self.0.upgrade() {
                 Some(svc) => svc.on_response(target, request_id, request, raw).await,
@@ -58,18 +64,37 @@ pub struct Parts {
 impl Parts {
     pub fn of(raw: &[u8]) -> Parts {
         let head = corvid_core::http::parse_head(raw);
-        let method = head.as_ref().map(|h| h.method().to_string()).unwrap_or_default();
-        let target = head.as_ref().map(|h| h.target().to_string()).unwrap_or_default();
+        let method = head
+            .as_ref()
+            .map(|h| h.method().to_string())
+            .unwrap_or_default();
+        let target = head
+            .as_ref()
+            .map(|h| h.target().to_string())
+            .unwrap_or_default();
         let target = match target.find("://") {
-            Some(i) => target[i + 3..].find('/').map(|j| target[i + 3 + j..].to_string()).unwrap_or_else(|| "/".into()),
+            Some(i) => target[i + 3..]
+                .find('/')
+                .map(|j| target[i + 3 + j..].to_string())
+                .unwrap_or_else(|| "/".into()),
             None => target,
         };
         let (path, query) = corvid_core::split_target(&target);
         let ext = corvid_core::file_extension(&path);
-        Parts { method, path, query, ext }
+        Parts {
+            method,
+            path,
+            query,
+            ext,
+        }
     }
 
-    pub fn view<'a>(&'a self, target: &'a Target, raw: &'a [u8], response: Option<ResponseView<'a>>) -> MessageView<'a> {
+    pub fn view<'a>(
+        &'a self,
+        target: &'a Target,
+        raw: &'a [u8],
+        response: Option<ResponseView<'a>>,
+    ) -> MessageView<'a> {
         MessageView {
             id: 0,
             method: &self.method,
@@ -99,15 +124,28 @@ impl Service {
         let mut changed = false;
         let parts = Parts::of(request);
         for rule in &snap.tamper {
-            let applies_dir = if response.is_some() { rule.section.is_response() } else { rule.section.is_request() };
-            if !applies_dir || !(rule.sources.is_empty() || rule.sources.iter().any(|s| s == source.as_str())) {
+            let applies_dir = if response.is_some() {
+                rule.section.is_response()
+            } else {
+                rule.section.is_request()
+            };
+            if !applies_dir
+                || !(rule.sources.is_empty() || rule.sources.iter().any(|s| s == source.as_str()))
+            {
                 continue;
             }
             if let Some(cond) = rule.condition.as_deref().filter(|c| !c.trim().is_empty()) {
-                let resp_view = response.map(|_| ResponseView { code: corvid_core::http::parse_head(&cur).map(|h| h.status() as i64).unwrap_or(0), raw: &cur, roundtrip: 0 });
+                let resp_view = response.map(|_| ResponseView {
+                    code: corvid_core::http::parse_head(&cur)
+                        .map(|h| h.status() as i64)
+                        .unwrap_or(0),
+                    raw: &cur,
+                    roundtrip: 0,
+                });
                 let req_bytes: &[u8] = if response.is_some() { request } else { &cur };
                 let view = parts.view(target, req_bytes, resp_view);
-                if !corvid_httpql::eval::matches(cond, &view, &|a| snap.preset(a)).unwrap_or(false) {
+                if !corvid_httpql::eval::matches(cond, &view, &|a| snap.preset(a)).unwrap_or(false)
+                {
                     continue;
                 }
             }
@@ -123,7 +161,13 @@ impl Service {
         changed.then_some(cur)
     }
 
-    fn should_hold(snap: &Snapshot, kind: Kind, target: &Target, request: &[u8], response: Option<&[u8]>) -> bool {
+    fn should_hold(
+        snap: &Snapshot,
+        kind: Kind,
+        target: &Target,
+        request: &[u8],
+        response: Option<&[u8]>,
+    ) -> bool {
         if !snap.intercept_running {
             return false;
         }
@@ -144,8 +188,17 @@ impl Service {
         }
         match filter.as_deref().filter(|f| !f.trim().is_empty()) {
             Some(f) => {
-                let resp_view = response.map(|r| ResponseView { code: corvid_core::http::parse_head(r).map(|h| h.status() as i64).unwrap_or(0), raw: r, roundtrip: 0 });
-                corvid_httpql::eval::matches(f, &parts.view(target, request, resp_view), &|a| snap.preset(a)).unwrap_or(true)
+                let resp_view = response.map(|r| ResponseView {
+                    code: corvid_core::http::parse_head(r)
+                        .map(|h| h.status() as i64)
+                        .unwrap_or(0),
+                    raw: r,
+                    roundtrip: 0,
+                });
+                corvid_httpql::eval::matches(f, &parts.view(target, request, resp_view), &|a| {
+                    snap.preset(a)
+                })
+                .unwrap_or(true)
             }
             None => true,
         }
@@ -166,13 +219,25 @@ impl Service {
     }
 
     pub async fn on_request(&self, target: &Target, raw: Vec<u8>) -> Verdict {
-        let Ok(snap) = self.snapshot().await else { return Verdict::Forward(raw, Alteration::None) };
-        let (mut raw, mut alt) = match Self::apply_tamper(&snap, Source::Intercept, target, &raw, None) {
-            Some(r) => (r, Alteration::Tamper),
-            None => (raw, Alteration::None),
+        let Ok(snap) = self.snapshot().await else {
+            return Verdict::Forward(raw, Alteration::None);
         };
+        let (mut raw, mut alt) =
+            match Self::apply_tamper(&snap, Source::Intercept, target, &raw, None) {
+                Some(r) => (r, Alteration::Tamper),
+                None => (raw, Alteration::None),
+            };
         if Self::should_hold(&snap, Kind::Request, target, &raw, None) {
-            let p = Pending { id: 0, kind: Kind::Request, target: target.clone(), raw: raw.clone(), request_raw: None, request_id: None, ws: None, created_at: Utc::now() };
+            let p = Pending {
+                id: 0,
+                kind: Kind::Request,
+                target: target.clone(),
+                raw: raw.clone(),
+                request_raw: None,
+                request_id: None,
+                ws: None,
+                created_at: Utc::now(),
+            };
             match self.hold(p).await {
                 Decision::Drop => return Verdict::Drop,
                 Decision::Forward(Some(edited)) if edited != raw => {
@@ -185,12 +250,21 @@ impl Service {
         Verdict::Forward(raw, alt)
     }
 
-    pub async fn on_response(&self, target: &Target, request_id: Option<i64>, request: &[u8], raw: Vec<u8>) -> Verdict {
-        let Ok(snap) = self.snapshot().await else { return Verdict::Forward(raw, Alteration::None) };
-        let (mut raw, mut alt) = match Self::apply_tamper(&snap, Source::Intercept, target, request, Some(&raw)) {
-            Some(r) => (r, Alteration::Tamper),
-            None => (raw, Alteration::None),
+    pub async fn on_response(
+        &self,
+        target: &Target,
+        request_id: Option<i64>,
+        request: &[u8],
+        raw: Vec<u8>,
+    ) -> Verdict {
+        let Ok(snap) = self.snapshot().await else {
+            return Verdict::Forward(raw, Alteration::None);
         };
+        let (mut raw, mut alt) =
+            match Self::apply_tamper(&snap, Source::Intercept, target, request, Some(&raw)) {
+                Some(r) => (r, Alteration::Tamper),
+                None => (raw, Alteration::None),
+            };
         if Self::should_hold(&snap, Kind::Response, target, request, Some(&raw)) {
             let p = Pending {
                 id: 0,

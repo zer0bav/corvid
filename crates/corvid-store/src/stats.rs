@@ -52,9 +52,16 @@ pub struct SlowRequest {
 
 impl Project {
     pub async fn request_stats(&self) -> Result<RequestStats> {
-        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM requests").fetch_one(&self.pool).await?;
-        let with_response: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM requests WHERE response_id IS NOT NULL").fetch_one(&self.pool).await?;
-        let tls: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM requests WHERE is_tls = 1").fetch_one(&self.pool).await?;
+        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM requests")
+            .fetch_one(&self.pool)
+            .await?;
+        let with_response: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM requests WHERE response_id IS NOT NULL")
+                .fetch_one(&self.pool)
+                .await?;
+        let tls: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM requests WHERE is_tls = 1")
+            .fetch_one(&self.pool)
+            .await?;
         let plaintext = total - tls;
         let avg_roundtrip_ms: f64 = sqlx::query_scalar::<_, Option<f64>>(
             "SELECT AVG(roundtrip_time) FROM responses r JOIN requests q ON q.response_id = r.id",
@@ -92,26 +99,32 @@ impl Project {
             status_classes.push(("none".to_string(), no_response));
         }
 
-        let methods = sqlx::query("SELECT method, COUNT(*) AS n FROM requests GROUP BY method ORDER BY n DESC")
-            .fetch_all(&self.pool)
-            .await?
-            .iter()
-            .map(|r| (r.get::<String, _>("method"), r.get::<i64, _>("n")))
-            .collect();
+        let methods = sqlx::query(
+            "SELECT method, COUNT(*) AS n FROM requests GROUP BY method ORDER BY n DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(|r| (r.get::<String, _>("method"), r.get::<i64, _>("n")))
+        .collect();
 
-        let top_hosts = sqlx::query("SELECT host, COUNT(*) AS n FROM requests GROUP BY host ORDER BY n DESC LIMIT 8")
-            .fetch_all(&self.pool)
-            .await?
-            .iter()
-            .map(|r| (r.get::<String, _>("host"), r.get::<i64, _>("n")))
-            .collect();
+        let top_hosts = sqlx::query(
+            "SELECT host, COUNT(*) AS n FROM requests GROUP BY host ORDER BY n DESC LIMIT 8",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(|r| (r.get::<String, _>("host"), r.get::<i64, _>("n")))
+        .collect();
 
-        let sources = sqlx::query("SELECT source, COUNT(*) AS n FROM requests GROUP BY source ORDER BY n DESC")
-            .fetch_all(&self.pool)
-            .await?
-            .iter()
-            .map(|r| (r.get::<String, _>("source"), r.get::<i64, _>("n")))
-            .collect();
+        let sources = sqlx::query(
+            "SELECT source, COUNT(*) AS n FROM requests GROUP BY source ORDER BY n DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        .iter()
+        .map(|r| (r.get::<String, _>("source"), r.get::<i64, _>("n")))
+        .collect();
 
         let top_paths = sqlx::query("SELECT host || path AS hp, COUNT(*) AS n FROM requests GROUP BY hp ORDER BY n DESC LIMIT 8")
             .fetch_all(&self.pool)
@@ -138,7 +151,11 @@ impl Project {
         })
         .collect();
 
-        let request_bytes: i64 = sqlx::query_scalar::<_, Option<i64>>("SELECT SUM(length) FROM requests").fetch_one(&self.pool).await?.unwrap_or(0);
+        let request_bytes: i64 =
+            sqlx::query_scalar::<_, Option<i64>>("SELECT SUM(length) FROM requests")
+                .fetch_one(&self.pool)
+                .await?
+                .unwrap_or(0);
         let response_bytes: i64 = sqlx::query_scalar::<_, Option<i64>>(
             "SELECT SUM(r.length) FROM responses r JOIN requests q ON q.response_id = r.id",
         )
@@ -147,9 +164,10 @@ impl Project {
         .unwrap_or(0);
 
         // Timeline over the most recent requests (bounded so huge projects stay cheap).
-        let stamps: Vec<String> = sqlx::query_scalar("SELECT created_at FROM requests ORDER BY id DESC LIMIT 5000")
-            .fetch_all(&self.pool)
-            .await?;
+        let stamps: Vec<String> =
+            sqlx::query_scalar("SELECT created_at FROM requests ORDER BY id DESC LIMIT 5000")
+                .fetch_all(&self.pool)
+                .await?;
         let (timeline, first_seen, last_seen) = timeline(&stamps);
 
         Ok(RequestStats {
@@ -187,8 +205,16 @@ fn timeline(stamps: &[String]) -> (Vec<u32>, Option<String>, Option<String>) {
     };
     // Window: the smallest of 1/5/15/60 minutes, ending at the latest request,
     // that holds every request of the last hour; older stamps are left out.
-    let earliest = times.iter().copied().filter(|&t| t >= hi - 3_600_000).min().unwrap_or(hi);
-    let span = [60_000, 300_000, 900_000, 3_600_000].into_iter().find(|&w| hi - earliest <= w).unwrap_or(3_600_000);
+    let earliest = times
+        .iter()
+        .copied()
+        .filter(|&t| t >= hi - 3_600_000)
+        .min()
+        .unwrap_or(hi);
+    let span = [60_000, 300_000, 900_000, 3_600_000]
+        .into_iter()
+        .find(|&w| hi - earliest <= w)
+        .unwrap_or(3_600_000);
     let lo = hi - span;
     for t in times.iter().filter(|&&t| t >= lo) {
         let i = (((t - lo) as i128 * TIMELINE_BUCKETS as i128) / (span as i128 + 1)) as usize;
@@ -216,7 +242,10 @@ mod tests {
         assert_eq!(b[0], 1);
         assert_eq!(b[TIMELINE_BUCKETS - 1], 1);
         // Stamps older than an hour before the latest fall outside the window.
-        let old = vec!["2026-01-01T00:00:00Z".to_string(), "2026-01-01T05:00:00Z".to_string()];
+        let old = vec![
+            "2026-01-01T00:00:00Z".to_string(),
+            "2026-01-01T05:00:00Z".to_string(),
+        ];
         let (b2, first2, _) = timeline(&old);
         assert_eq!(b2.iter().sum::<u32>(), 1);
         assert!(first2.unwrap().starts_with("2026-01-01T04:59:00"));

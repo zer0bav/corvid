@@ -42,10 +42,20 @@ const MAX_PRESET_DEPTH: usize = 8;
 
 /// Compile an expression. `presets` resolves `preset:"name"` to its HTTPQL source;
 /// an unknown preset matches everything.
-pub fn compile(expr: &Expr, presets: &(dyn Fn(&str) -> Option<String> + Sync)) -> Result<Sql, Error> {
-    let mut c = Compiler { params: Vec::new(), presets, depth: 0 };
+pub fn compile(
+    expr: &Expr,
+    presets: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<Sql, Error> {
+    let mut c = Compiler {
+        params: Vec::new(),
+        presets,
+        depth: 0,
+    };
     let where_clause = c.expr(expr)?;
-    Ok(Sql { where_clause, params: c.params })
+    Ok(Sql {
+        where_clause,
+        params: c.params,
+    })
 }
 
 struct Compiler<'a> {
@@ -117,20 +127,33 @@ impl Compiler<'_> {
             // Negations: NOT(positive). A missing response satisfies a negation.
             Some(pos) => {
                 let p = self.positive(c.field, pos, &c.value)?;
-                Ok(if resp { format!("(s.id IS NULL OR NOT {p})") } else { format!("(NOT {p})") })
+                Ok(if resp {
+                    format!("(s.id IS NULL OR NOT {p})")
+                } else {
+                    format!("(NOT {p})")
+                })
             }
             None => {
                 let p = self.positive(c.field, c.op, &c.value)?;
-                Ok(if resp { format!("(s.id IS NOT NULL AND {p})") } else { p })
+                Ok(if resp {
+                    format!("(s.id IS NOT NULL AND {p})")
+                } else {
+                    p
+                })
             }
         }
     }
 
     fn positive(&mut self, f: Field, op: Op, v: &Value) -> Result<String, Error> {
         let col = column(f);
-        let invalid = |reason: &str| Error::InvalidValue { field: format!("{f:?}"), reason: reason.into() };
+        let invalid = |reason: &str| Error::InvalidValue {
+            field: format!("{f:?}"),
+            reason: reason.into(),
+        };
         let param = match (f, v) {
-            (Field::ReqCreatedAt, Value::Str(s)) => Param::Text(normalize_date(s).ok_or_else(|| invalid("bad date"))?),
+            (Field::ReqCreatedAt, Value::Str(s)) => {
+                Param::Text(normalize_date(s).ok_or_else(|| invalid("bad date"))?)
+            }
             (_, Value::Str(s)) => Param::Text(s.clone()),
             (_, Value::Int(n)) => Param::Int(*n),
             (_, Value::Bool(b)) => Param::Int(*b as i64),
@@ -145,7 +168,9 @@ impl Compiler<'_> {
             Op::Cont => format!("(instr(lower(CAST({col} AS TEXT)), lower({q})) > 0)"),
             Op::Like => format!("(CAST({col} AS TEXT) LIKE {q})"),
             Op::Regex => format!("(CAST({col} AS TEXT) REGEXP {q})"),
-            Op::Ne | Op::Ncont | Op::Nlike | Op::Nregex => unreachable!("negations are handled in clause()"),
+            Op::Ne | Op::Ncont | Op::Nlike | Op::Nregex => {
+                unreachable!("negations are handled in clause()")
+            }
         })
     }
 }
@@ -155,13 +180,19 @@ mod tests {
     use super::*;
 
     fn c(q: &str) -> Sql {
-        compile(&crate::parse(q).unwrap().unwrap(), &|n| (n == "api").then(|| r#"req.path.cont:"/api""#.to_string())).unwrap()
+        compile(&crate::parse(q).unwrap().unwrap(), &|n| {
+            (n == "api").then(|| r#"req.path.cont:"/api""#.to_string())
+        })
+        .unwrap()
     }
 
     #[test]
     fn eq_and_negation() {
         let s = c(r#"req.method.eq:"GET" AND resp.code.ne:200"#);
-        assert_eq!(s.where_clause, "((r.method = ?) AND (s.id IS NULL OR NOT (s.status_code = ?)))");
+        assert_eq!(
+            s.where_clause,
+            "((r.method = ?) AND (s.id IS NULL OR NOT (s.status_code = ?)))"
+        );
         assert_eq!(s.params, vec![Param::Text("GET".into()), Param::Int(200)]);
     }
 
@@ -173,7 +204,13 @@ mod tests {
 
     #[test]
     fn dates() {
-        assert_eq!(normalize_date("2026-01-01").unwrap(), "2026-01-01T00:00:00.000000Z");
-        assert_eq!(normalize_date("2026-01-01T03:00:00+03:00").unwrap(), "2026-01-01T00:00:00.000000Z");
+        assert_eq!(
+            normalize_date("2026-01-01").unwrap(),
+            "2026-01-01T00:00:00.000000Z"
+        );
+        assert_eq!(
+            normalize_date("2026-01-01T03:00:00+03:00").unwrap(),
+            "2026-01-01T00:00:00.000000Z"
+        );
     }
 }

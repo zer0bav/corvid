@@ -64,7 +64,11 @@ const CONV_SELECT: &str = "SELECT c.id, c.title, c.kind, c.created_at, c.updated
      (SELECT COUNT(*) FROM ai_messages m WHERE m.conversation_id = c.id) AS message_count FROM ai_conversations c";
 
 impl Project {
-    pub async fn create_ai_conversation(&self, title: &str, kind: &str) -> Result<AiConversationRow> {
+    pub async fn create_ai_conversation(
+        &self,
+        title: &str,
+        kind: &str,
+    ) -> Result<AiConversationRow> {
         let ts = now();
         let id: i64 = sqlx::query_scalar("INSERT INTO ai_conversations (title, kind, created_at, updated_at) VALUES (?, ?, ?, ?) RETURNING id")
             .bind(title)
@@ -73,21 +77,34 @@ impl Project {
             .bind(&ts)
             .fetch_one(&self.pool)
             .await?;
-        self.ai_conversation(id).await?.ok_or(crate::Error::NotFound)
+        self.ai_conversation(id)
+            .await?
+            .ok_or(crate::Error::NotFound)
     }
 
     /// Newest first.
     pub async fn ai_conversations(&self) -> Result<Vec<AiConversationRow>> {
-        let rows = sqlx::query(sqlx::AssertSqlSafe(format!("{CONV_SELECT} ORDER BY c.updated_at DESC, c.id DESC"))).fetch_all(&self.pool).await?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "{CONV_SELECT} ORDER BY c.updated_at DESC, c.id DESC"
+        )))
+        .fetch_all(&self.pool)
+        .await?;
         rows.iter().map(map_conv).collect()
     }
 
     pub async fn ai_conversation(&self, id: i64) -> Result<Option<AiConversationRow>> {
-        let row = sqlx::query(sqlx::AssertSqlSafe(format!("{CONV_SELECT} WHERE c.id = ?"))).bind(id).fetch_optional(&self.pool).await?;
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!("{CONV_SELECT} WHERE c.id = ?")))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
         row.as_ref().map(map_conv).transpose()
     }
 
-    pub async fn rename_ai_conversation(&self, id: i64, title: &str) -> Result<Option<AiConversationRow>> {
+    pub async fn rename_ai_conversation(
+        &self,
+        id: i64,
+        title: &str,
+    ) -> Result<Option<AiConversationRow>> {
         let n = sqlx::query("UPDATE ai_conversations SET title = ?, updated_at = ? WHERE id = ?")
             .bind(title)
             .bind(now())
@@ -103,17 +120,35 @@ impl Project {
 
     pub async fn delete_ai_conversation(&self, id: i64) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query("DELETE FROM ai_messages WHERE conversation_id = ?").bind(id).execute(&mut *tx).await?;
-        let n = sqlx::query("DELETE FROM ai_conversations WHERE id = ?").bind(id).execute(&mut *tx).await?.rows_affected();
+        sqlx::query("DELETE FROM ai_messages WHERE conversation_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        let n = sqlx::query("DELETE FROM ai_conversations WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
         tx.commit().await?;
         Ok(n > 0)
     }
 
     /// Append a message and bump the conversation's `updated_at`. `None` when the conversation is gone.
-    pub async fn append_ai_message(&self, conversation_id: i64, role: &str, content: &str, tool_calls: Option<&str>) -> Result<Option<AiMessageRow>> {
+    pub async fn append_ai_message(
+        &self,
+        conversation_id: i64,
+        role: &str,
+        content: &str,
+        tool_calls: Option<&str>,
+    ) -> Result<Option<AiMessageRow>> {
         let ts = now();
         let mut tx = self.pool.begin().await?;
-        let n = sqlx::query("UPDATE ai_conversations SET updated_at = ? WHERE id = ?").bind(&ts).bind(conversation_id).execute(&mut *tx).await?.rows_affected();
+        let n = sqlx::query("UPDATE ai_conversations SET updated_at = ? WHERE id = ?")
+            .bind(&ts)
+            .bind(conversation_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
         if n == 0 {
             return Ok(None);
         }
@@ -142,7 +177,13 @@ impl Project {
     }
 
     /// Add one call's token counts to the model's running totals.
-    pub async fn add_ai_usage(&self, provider: &str, model: &str, prompt_tokens: i64, completion_tokens: i64) -> Result<()> {
+    pub async fn add_ai_usage(
+        &self,
+        provider: &str,
+        model: &str,
+        prompt_tokens: i64,
+        completion_tokens: i64,
+    ) -> Result<()> {
         sqlx::query(
             "INSERT INTO ai_usage (model, provider, prompt_tokens, completion_tokens, requests, updated_at) VALUES (?, ?, ?, ?, 1, ?) \
              ON CONFLICT(model) DO UPDATE SET provider = excluded.provider, prompt_tokens = prompt_tokens + excluded.prompt_tokens, \
@@ -177,7 +218,9 @@ impl Project {
     }
 
     pub async fn reset_ai_usage(&self) -> Result<()> {
-        sqlx::query("DELETE FROM ai_usage").execute(&self.pool).await?;
+        sqlx::query("DELETE FROM ai_usage")
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 }
@@ -193,21 +236,50 @@ mod tests {
         let p = Project::open("t", &dir).await.unwrap();
 
         let c = p.create_ai_conversation("first", "chat").await.unwrap();
-        assert_eq!((c.title.as_str(), c.kind.as_str(), c.message_count), ("first", "chat", 0));
-        let a = p.create_ai_conversation("agent run", "agent").await.unwrap();
+        assert_eq!(
+            (c.title.as_str(), c.kind.as_str(), c.message_count),
+            ("first", "chat", 0)
+        );
+        let a = p
+            .create_ai_conversation("agent run", "agent")
+            .await
+            .unwrap();
 
-        let m1 = p.append_ai_message(c.id, "user", "hello", None).await.unwrap().unwrap();
-        let m2 = p.append_ai_message(c.id, "assistant", "", Some(r#"[{"id":"x"}]"#)).await.unwrap().unwrap();
+        let m1 = p
+            .append_ai_message(c.id, "user", "hello", None)
+            .await
+            .unwrap()
+            .unwrap();
+        let m2 = p
+            .append_ai_message(c.id, "assistant", "", Some(r#"[{"id":"x"}]"#))
+            .await
+            .unwrap()
+            .unwrap();
         assert!(m2.id > m1.id);
-        assert!(p.append_ai_message(9999, "user", "x", None).await.unwrap().is_none());
+        assert!(p
+            .append_ai_message(9999, "user", "x", None)
+            .await
+            .unwrap()
+            .is_none());
 
         let msgs = p.ai_messages(c.id).await.unwrap();
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[1].tool_calls.as_deref(), Some(r#"[{"id":"x"}]"#));
-        assert_eq!(p.ai_conversation(c.id).await.unwrap().unwrap().message_count, 2);
+        assert_eq!(
+            p.ai_conversation(c.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .message_count,
+            2
+        );
         assert_eq!(p.ai_conversations().await.unwrap().len(), 2);
 
-        let r = p.rename_ai_conversation(a.id, "renamed").await.unwrap().unwrap();
+        let r = p
+            .rename_ai_conversation(a.id, "renamed")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(r.title, "renamed");
         assert!(p.rename_ai_conversation(9999, "x").await.unwrap().is_none());
 
@@ -222,7 +294,10 @@ mod tests {
         let u = p.ai_usage().await.unwrap();
         assert_eq!(u.len(), 2);
         let gpt = u.iter().find(|x| x.model == "gpt").unwrap();
-        assert_eq!((gpt.prompt_tokens, gpt.completion_tokens, gpt.requests), (11, 7, 2));
+        assert_eq!(
+            (gpt.prompt_tokens, gpt.completion_tokens, gpt.requests),
+            (11, 7, 2)
+        );
         p.reset_ai_usage().await.unwrap();
         assert!(p.ai_usage().await.unwrap().is_empty());
 

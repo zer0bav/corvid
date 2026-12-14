@@ -44,10 +44,14 @@ pub const DEFAULT_HTTP_LISTEN: &str = "0.0.0.0:8081";
 fn bind_error(kind: &str, addr: SocketAddr, e: std::io::Error) -> Error {
     let hint = match e.kind() {
         std::io::ErrorKind::PermissionDenied if addr.port() < 1024 => {
-            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "<corvid binary>".into());
+            let exe = std::env::current_exe()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "<corvid binary>".into());
             format!(". Ports below 1024 need root: use a port of 1024 or above (e.g. {}) and redirect to it, or run: sudo setcap cap_net_bind_service=+ep {exe}", if kind == "DNS" { DEFAULT_DNS_LISTEN } else { DEFAULT_HTTP_LISTEN })
         }
-        std::io::ErrorKind::AddrInUse => ". Another program is already listening there; pick another port".to_string(),
+        std::io::ErrorKind::AddrInUse => {
+            ". Another program is already listening there; pick another port".to_string()
+        }
         _ => String::new(),
     };
     Error::Invalid(format!("cannot bind OOB {kind} on {addr}: {e}{hint}"))
@@ -82,7 +86,10 @@ pub struct OobListeners {
 /// the configured domain (`secret.<id>.<domain>` and `<id>.<domain>` → `<id>`).
 fn correlate(hostname: &str, domain: &str) -> String {
     let h = hostname.trim_end_matches('.').to_ascii_lowercase();
-    let d = domain.trim_end_matches('.').trim_start_matches('.').to_ascii_lowercase();
+    let d = domain
+        .trim_end_matches('.')
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
     if d.is_empty() {
         return String::new();
     }
@@ -102,14 +109,20 @@ impl Service {
     pub async fn new_oob_payload(&self) -> Result<OobPayload> {
         let cfg = self.oob_config().await?;
         if cfg.domain.trim().is_empty() {
-            return Err(Error::Invalid("set an OOB domain before generating payloads".into()));
+            return Err(Error::Invalid(
+                "set an OOB domain before generating payloads".into(),
+            ));
         }
         let id = oob_id();
         let payload = format!("{id}.{}", cfg.domain.trim().trim_end_matches('.'));
         Ok(OobPayload { id, payload })
     }
 
-    pub async fn oob_interactions(&self, correlation: Option<&str>, limit: i64) -> Result<Vec<corvid_store::OobInteractionRow>> {
+    pub async fn oob_interactions(
+        &self,
+        correlation: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<corvid_store::OobInteractionRow>> {
         Ok(self.workspace.oob_interactions(correlation, limit).await?)
     }
 
@@ -128,8 +141,12 @@ impl Service {
             cfg.http_listen = DEFAULT_HTTP_LISTEN.to_string();
         }
         if cfg.enabled {
-            cfg.dns_listen.parse::<SocketAddr>().map_err(|e| Error::Invalid(format!("invalid DNS address {:?}: {e}", cfg.dns_listen)))?;
-            cfg.http_listen.parse::<SocketAddr>().map_err(|e| Error::Invalid(format!("invalid HTTP address {:?}: {e}", cfg.http_listen)))?;
+            cfg.dns_listen.parse::<SocketAddr>().map_err(|e| {
+                Error::Invalid(format!("invalid DNS address {:?}: {e}", cfg.dns_listen))
+            })?;
+            cfg.http_listen.parse::<SocketAddr>().map_err(|e| {
+                Error::Invalid(format!("invalid HTTP address {:?}: {e}", cfg.http_listen))
+            })?;
         }
         self.workspace.kv_set_json(KEY, &cfg).await?;
         if let Err(e) = self.apply_oob().await {
@@ -151,10 +168,18 @@ impl Service {
         if !cfg.enabled {
             return Ok(());
         }
-        let dns_addr: SocketAddr = cfg.dns_listen.parse().map_err(|e| Error::Invalid(format!("invalid DNS address {:?}: {e}", cfg.dns_listen)))?;
-        let http_addr: SocketAddr = cfg.http_listen.parse().map_err(|e| Error::Invalid(format!("invalid HTTP address {:?}: {e}", cfg.http_listen)))?;
-        let sock = UdpSocket::bind(dns_addr).await.map_err(|e| bind_error("DNS", dns_addr, e))?;
-        let listener = TcpListener::bind(http_addr).await.map_err(|e| bind_error("HTTP", http_addr, e))?;
+        let dns_addr: SocketAddr = cfg.dns_listen.parse().map_err(|e| {
+            Error::Invalid(format!("invalid DNS address {:?}: {e}", cfg.dns_listen))
+        })?;
+        let http_addr: SocketAddr = cfg.http_listen.parse().map_err(|e| {
+            Error::Invalid(format!("invalid HTTP address {:?}: {e}", cfg.http_listen))
+        })?;
+        let sock = UdpSocket::bind(dns_addr)
+            .await
+            .map_err(|e| bind_error("DNS", dns_addr, e))?;
+        let listener = TcpListener::bind(http_addr)
+            .await
+            .map_err(|e| bind_error("HTTP", http_addr, e))?;
         let dns = tokio::spawn(serve_dns(self.clone(), sock, cfg.clone()));
         let http = tokio::spawn(serve_http(self.clone(), listener, cfg.clone()));
         *self.oob.lock().expect("oob lock") = Some(OobListeners { dns, http });
@@ -177,7 +202,15 @@ impl Service {
         self.oob.lock().expect("oob lock").is_some()
     }
 
-    async fn record_oob(&self, kind: &str, hostname: &str, remote: &str, detail: &str, raw: String, domain: &str) {
+    async fn record_oob(
+        &self,
+        kind: &str,
+        hostname: &str,
+        remote: &str,
+        detail: &str,
+        raw: String,
+        domain: &str,
+    ) {
         let interaction = NewOobInteraction {
             kind: kind.to_string(),
             correlation: correlate(hostname, domain),
@@ -216,12 +249,26 @@ async fn serve_dns(svc: Arc<Service>, sock: UdpSocket, cfg: OobConfig) {
         if !limiter.allow(std::time::Instant::now()) {
             continue;
         }
-        let Some((qname, qend)) = parse_qname(req) else { continue };
-        let qtype = if qend + 2 <= req.len() { u16::from_be_bytes([req[qend], req[qend + 1]]) } else { 0 };
+        let Some((qname, qend)) = parse_qname(req) else {
+            continue;
+        };
+        let qtype = if qend + 2 <= req.len() {
+            u16::from_be_bytes([req[qend], req[qend + 1]])
+        } else {
+            0
+        };
         let resp = build_dns_response(req, qend, qtype, ip);
         sock.send_to(&resp, peer).await.ok();
         if under_domain(&qname, &cfg.domain) {
-            svc.record_oob("dns", &qname, &peer.to_string(), &format!("{} query", qtype_name(qtype)), String::new(), &cfg.domain).await;
+            svc.record_oob(
+                "dns",
+                &qname,
+                &peer.to_string(),
+                &format!("{} query", qtype_name(qtype)),
+                String::new(),
+                &cfg.domain,
+            )
+            .await;
         }
     }
 }
@@ -235,7 +282,10 @@ fn is_standard_query(req: &[u8]) -> bool {
 /// Whether `name` is the configured domain or below it. With no domain set, all
 /// names are recorded.
 fn under_domain(name: &str, domain: &str) -> bool {
-    let d = domain.trim_end_matches('.').trim_start_matches('.').to_ascii_lowercase();
+    let d = domain
+        .trim_end_matches('.')
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
     if d.is_empty() {
         return true;
     }
@@ -252,7 +302,11 @@ struct RateLimit {
 
 impl RateLimit {
     fn new(per_sec: u32) -> Self {
-        RateLimit { window: std::time::Instant::now(), count: 0, per_sec }
+        RateLimit {
+            window: std::time::Instant::now(),
+            count: 0,
+            per_sec,
+        }
     }
 
     fn allow(&mut self, now: std::time::Instant) -> bool {
@@ -365,13 +419,20 @@ async fn serve_http(svc: Arc<Service>, listener: TcpListener, cfg: OobConfig) {
     }
 }
 
-async fn handle_http(svc: &Arc<Service>, mut tcp: tokio::net::TcpStream, peer: SocketAddr, cfg: &OobConfig) {
+async fn handle_http(
+    svc: &Arc<Service>,
+    mut tcp: tokio::net::TcpStream,
+    peer: SocketAddr,
+    cfg: &OobConfig,
+) {
     let mut buf: Vec<u8> = Vec::with_capacity(2048);
     let mut tmp = [0u8; 2048];
     // Read up to the end of the header block (bounded).
     let deadline = tokio::time::Instant::now() + HTTP_READ_TIMEOUT;
     loop {
-        let Ok(read) = tokio::time::timeout_at(deadline, tcp.read(&mut tmp)).await else { return };
+        let Ok(read) = tokio::time::timeout_at(deadline, tcp.read(&mut tmp)).await else {
+            return;
+        };
         match read {
             Ok(0) => break,
             Ok(n) => {
@@ -396,7 +457,15 @@ async fn handle_http(svc: &Arc<Service>, mut tcp: tokio::net::TcpStream, peer: S
     let request_line = text.lines().next().unwrap_or("").to_string();
     let host = header_value(&text, "host").unwrap_or_default();
     let host = host_without_port(&host);
-    svc.record_oob("http", host, &peer.to_string(), &request_line, text.into_owned(), &cfg.domain).await;
+    svc.record_oob(
+        "http",
+        host,
+        &peer.to_string(),
+        &request_line,
+        text.into_owned(),
+        &cfg.domain,
+    )
+    .await;
 }
 
 /// Strip a trailing `:port` from a `Host` header value (`[v6]:port` and `host:port`).
@@ -414,7 +483,9 @@ fn host_without_port(host: &str) -> &str {
 fn header_value(head: &str, name: &str) -> Option<String> {
     head.lines().skip(1).find_map(|l| {
         let (k, v) = l.split_once(':')?;
-        k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+        k.trim()
+            .eq_ignore_ascii_case(name)
+            .then(|| v.trim().to_string())
     })
 }
 
@@ -450,9 +521,18 @@ mod tests {
 
     #[test]
     fn correlation_extracts_id() {
-        assert_eq!(correlate("abc123.oob.example.com", "oob.example.com"), "abc123");
-        assert_eq!(correlate("secret.abc123.oob.example.com", "oob.example.com"), "abc123");
-        assert_eq!(correlate("ABC123.OOB.EXAMPLE.COM.", "oob.example.com"), "abc123");
+        assert_eq!(
+            correlate("abc123.oob.example.com", "oob.example.com"),
+            "abc123"
+        );
+        assert_eq!(
+            correlate("secret.abc123.oob.example.com", "oob.example.com"),
+            "abc123"
+        );
+        assert_eq!(
+            correlate("ABC123.OOB.EXAMPLE.COM.", "oob.example.com"),
+            "abc123"
+        );
         assert_eq!(correlate("oob.example.com", "oob.example.com"), "");
         assert_eq!(correlate("unrelated.net", "oob.example.com"), "");
         assert_eq!(correlate("x.oob.example.com", ""), "");
@@ -461,7 +541,9 @@ mod tests {
     #[test]
     fn dns_roundtrip_a_query() {
         // Query for "id.oob.test" type A.
-        let mut q = vec![0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+        let mut q = vec![
+            0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
         for label in ["id", "oob", "test"] {
             q.push(label.len() as u8);
             q.extend_from_slice(label.as_bytes());
@@ -478,7 +560,7 @@ mod tests {
         let resp = build_dns_response(&q, qend, qtype, Some(Ipv4Addr::new(203, 0, 113, 7)));
         assert_eq!(&resp[0..2], &[0x12, 0x34]); // echoed id
         assert_eq!(u16::from_be_bytes([resp[6], resp[7]]), 1); // ANCOUNT = 1
-        // Last 4 bytes are the A record RDATA.
+                                                               // Last 4 bytes are the A record RDATA.
         assert_eq!(&resp[resp.len() - 4..], &[203, 0, 113, 7]);
     }
 
@@ -486,9 +568,15 @@ mod tests {
     fn bind_errors_carry_hints() {
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         let msg = bind_error("DNS", "0.0.0.0:53".parse().unwrap(), denied).to_string();
-        assert!(msg.contains("cannot bind OOB DNS on 0.0.0.0:53") && msg.contains("setcap") && msg.contains(DEFAULT_DNS_LISTEN));
+        assert!(
+            msg.contains("cannot bind OOB DNS on 0.0.0.0:53")
+                && msg.contains("setcap")
+                && msg.contains(DEFAULT_DNS_LISTEN)
+        );
         let busy = std::io::Error::from(std::io::ErrorKind::AddrInUse);
-        assert!(bind_error("HTTP", "0.0.0.0:8081".parse().unwrap(), busy).to_string().contains("already listening"));
+        assert!(bind_error("HTTP", "0.0.0.0:8081".parse().unwrap(), busy)
+            .to_string()
+            .contains("already listening"));
         // Defaults are unprivileged.
         let d = OobConfig::default();
         assert!(d.dns_listen.parse::<SocketAddr>().unwrap().port() >= 1024);
@@ -507,7 +595,13 @@ mod tests {
         assert_eq!(host_without_port("abc.oob.test:18088"), "abc.oob.test");
         assert_eq!(host_without_port("abc.oob.test"), "abc.oob.test");
         assert_eq!(host_without_port("[::1]:80"), "::1");
-        assert_eq!(host_without_port("abc.oob.test:notaport"), "abc.oob.test:notaport");
-        assert_eq!(correlate(host_without_port("id1.oob.test:8080"), "oob.test"), "id1");
+        assert_eq!(
+            host_without_port("abc.oob.test:notaport"),
+            "abc.oob.test:notaport"
+        );
+        assert_eq!(
+            correlate(host_without_port("id1.oob.test:8080"), "oob.test"),
+            "id1"
+        );
     }
 }

@@ -85,7 +85,6 @@ pub const H_PANEL_HEAD: f32 = 34.;
 pub const H_ROW: f32 = 36.;
 pub const H_CONTROL: f32 = 26.;
 
-
 // ---- Mode and accent --------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -106,7 +105,13 @@ pub enum Accent {
 }
 
 impl Accent {
-    pub const ALL: [Accent; 5] = [Accent::Amber, Accent::Blue, Accent::Violet, Accent::Green, Accent::Rose];
+    pub const ALL: [Accent; 5] = [
+        Accent::Amber,
+        Accent::Blue,
+        Accent::Violet,
+        Accent::Green,
+        Accent::Rose,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -263,7 +268,15 @@ pub fn set(mode: Mode, accent: Accent, cx: &mut App) {
 /// Push the active palette into the component library's theme.
 pub fn apply(cx: &mut App) {
     let light = mode() == Mode::Light;
-    Theme::change(if light { ThemeMode::Light } else { ThemeMode::Dark }, None, cx);
+    Theme::change(
+        if light {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        },
+        None,
+        cx,
+    );
     let t = Theme::global_mut(cx);
     t.radius = px(RADIUS);
     t.radius_lg = px(RADIUS);
@@ -365,15 +378,41 @@ mod tests {
     fn faint_text_is_readable() {
         for bg in [BG, BG_1, BG_2] {
             assert!(contrast(FG_FAINT, bg) >= 4.5, "dark {bg:06x}");
-            assert!(contrast(light(FG_FAINT), light(bg)) >= 4.5, "light {bg:06x}");
+            assert!(
+                contrast(light(FG_FAINT), light(bg)) >= 4.5,
+                "light {bg:06x}"
+            );
         }
     }
 
     #[test]
     fn tokens_are_distinct() {
         let all = [
-            BG, BG_1, BG_2, BG_3, BG_4, BG_5, LINE, LINE_SOFT, FG, FG_SOFT, FG_DIM, FG_FAINT, ACCENT, ACCENT_HOVER, ACCENT_ACTIVE, ACCENT_FG, SEL, OK, REDIR, WARN,
-            ERR, ORANGE, VIOLET, CYAN, PINK,
+            BG,
+            BG_1,
+            BG_2,
+            BG_3,
+            BG_4,
+            BG_5,
+            LINE,
+            LINE_SOFT,
+            FG,
+            FG_SOFT,
+            FG_DIM,
+            FG_FAINT,
+            ACCENT,
+            ACCENT_HOVER,
+            ACCENT_ACTIVE,
+            ACCENT_FG,
+            SEL,
+            OK,
+            REDIR,
+            WARN,
+            ERR,
+            ORANGE,
+            VIOLET,
+            CYAN,
+            PINK,
         ];
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {

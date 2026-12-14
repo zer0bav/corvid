@@ -34,7 +34,13 @@ pub async fn active_scopes(svc: &Service, cfg: &AiConfig) -> crate::Result<Vec<S
     let all = svc.scopes().await?;
     Ok(all
         .into_iter()
-        .filter(|s| if cfg.scope_ids.is_empty() { !s.name.starts_with(AI_SCOPE_PREFIX) } else { cfg.scope_ids.contains(&s.id) })
+        .filter(|s| {
+            if cfg.scope_ids.is_empty() {
+                !s.name.starts_with(AI_SCOPE_PREFIX)
+            } else {
+                cfg.scope_ids.contains(&s.id)
+            }
+        })
         .map(|s| s.data)
         .collect())
 }
@@ -60,13 +66,22 @@ pub async fn scope_guard(svc: &Service, host: &str, path: &str) -> Result<(), St
 
 /// Path (without query) of a raw request's target, for scope matching.
 pub fn request_path(raw: &[u8]) -> String {
-    let target = http::parse_head(raw).map(|h| h.start[1].clone()).unwrap_or_default();
+    let target = http::parse_head(raw)
+        .map(|h| h.start[1].clone())
+        .unwrap_or_default();
     let target = match target.split_once("://") {
-        Some((_, rest)) => rest.find('/').map(|i| rest[i..].to_string()).unwrap_or_else(|| "/".into()),
+        Some((_, rest)) => rest
+            .find('/')
+            .map(|i| rest[i..].to_string())
+            .unwrap_or_else(|| "/".into()),
         None => target,
     };
     let path = target.split(['?', '#']).next().unwrap_or("").to_string();
-    if path.starts_with('/') { path } else { format!("/{path}") }
+    if path.starts_with('/') {
+        path
+    } else {
+        format!("/{path}")
+    }
 }
 
 fn tool(name: &str, title: &str, description: &str, schema: Value, read_only: bool) -> Value {
@@ -85,7 +100,8 @@ fn obj(props: Value, required: &[&str]) -> Value {
 
 pub fn tools() -> Vec<Value> {
     let filter = json!({ "type": "string", "description": "HTTPQL filter, e.g. req.host.eq:\"example.com\" AND resp.code.gte:400" });
-    let limit = |d: i64, max: i64| json!({ "type": "integer", "minimum": 1, "maximum": max, "default": d });
+    let limit =
+        |d: i64, max: i64| json!({ "type": "integer", "minimum": 1, "maximum": max, "default": d });
     let id = json!({ "type": "integer", "description": "Request id" });
     vec![
         tool("traffic_overview", "Traffic overview", "Hosts seen, request counts and the most frequent endpoints (templated paths).", obj(json!({ "filter": filter, "limit": limit(20, 200) }), &[]), true),
@@ -363,10 +379,22 @@ pub(crate) fn row_json(r: &corvid_store::RequestRow) -> Value {
     })
 }
 
-async fn send(svc: &Service, conn: Connection, raw: Vec<u8>, update_cl: bool, max: usize) -> ToolResult {
+async fn send(
+    svc: &Service,
+    conn: Connection,
+    raw: Vec<u8>,
+    update_cl: bool,
+    max: usize,
+) -> ToolResult {
     scope_guard(svc, &conn.host, &request_path(&raw)).await?;
-    let settings = ReplaySettings { update_content_length: update_cl, ..Default::default() };
-    let sent = svc.send_raw(&conn, raw, corvid_core::Source::Replay, &settings).await.map_err(e)?;
+    let settings = ReplaySettings {
+        update_content_length: update_cl,
+        ..Default::default()
+    };
+    let sent = svc
+        .send_raw(&conn, raw, corvid_core::Source::Replay, &settings)
+        .await
+        .map_err(e)?;
     Ok(json!({
         "request_id": sent.request_id,
         "status": sent.status,
@@ -392,7 +420,13 @@ pub async fn call_tool(svc: &Arc<Service>, name: &str, a: &Value) -> ToolResult 
         "traffic_overview" => {
             let snap = snapshot(svc, a).await?;
             let n = limit(a, 20, 200) as usize;
-            let eps: Vec<Value> = snap.model.endpoints(None).into_iter().take(n).map(|(k, c)| json!({ "endpoint": endpoint_json(&k), "count": c })).collect();
+            let eps: Vec<Value> = snap
+                .model
+                .endpoints(None)
+                .into_iter()
+                .take(n)
+                .map(|(k, c)| json!({ "endpoint": endpoint_json(&k), "count": c }))
+                .collect();
             Ok(json!({
                 "requests_analyzed": snap.samples.len(),
                 "hosts": snap.model.hosts().into_iter().map(|(h, c)| json!({ "host": h, "count": c })).collect::<Vec<_>>(),
@@ -402,7 +436,13 @@ pub async fn call_tool(svc: &Arc<Service>, name: &str, a: &Value) -> ToolResult 
         "list_requests" => {
             let p = svc.project().await.map_err(e)?;
             let presets = svc.presets().await.map_err(e)?;
-            let args = PageArgs { last: Some(limit(a, 50, 500)), filter: arg_str(a, "filter").filter(|f| !f.trim().is_empty()).map(str::to_string), ..Default::default() };
+            let args = PageArgs {
+                last: Some(limit(a, 50, 500)),
+                filter: arg_str(a, "filter")
+                    .filter(|f| !f.trim().is_empty())
+                    .map(str::to_string),
+                ..Default::default()
+            };
             let page = p.requests(&args, &presets).await.map_err(e)?;
             let mut rows: Vec<Value> = page.items.iter().map(|(_, r)| row_json(r)).collect();
             rows.reverse();
@@ -412,7 +452,11 @@ pub async fn call_tool(svc: &Arc<Service>, name: &str, a: &Value) -> ToolResult 
             let id = need_i64(a, "id")?;
             let max = arg_i64(a, "max_bytes").unwrap_or(8192).clamp(256, 262_144) as usize;
             let p = svc.project().await.map_err(e)?;
-            let r = p.request(id).await.map_err(e)?.ok_or_else(|| format!("no request {id}"))?;
+            let r = p
+                .request(id)
+                .await
+                .map_err(e)?
+                .ok_or_else(|| format!("no request {id}"))?;
             let req = p.raw(r.raw_id).await.map_err(e)?;
             let resp = match &r.response {
                 Some(x) => Some(p.raw(x.raw_id).await.map_err(e)?),
@@ -442,21 +486,51 @@ pub async fn call_tool(svc: &Arc<Service>, name: &str, a: &Value) -> ToolResult 
         "send_request" => {
             let host = need_str(a, "host")?.to_string();
             let tls = arg_bool(a, "tls").unwrap_or(true);
-            let port = arg_i64(a, "port").map(|p| p as u16).unwrap_or(if tls { 443 } else { 80 });
+            let port = arg_i64(a, "port")
+                .map(|p| p as u16)
+                .unwrap_or(if tls { 443 } else { 80 });
             let raw = http::from_editor(need_str(a, "raw")?);
             let max = arg_i64(a, "max_bytes").unwrap_or(8192).clamp(256, 262_144) as usize;
-            send(svc, Connection { host, port, is_tls: tls, sni: None }, raw, arg_bool(a, "update_content_length").unwrap_or(true), max).await
+            send(
+                svc,
+                Connection {
+                    host,
+                    port,
+                    is_tls: tls,
+                    sni: None,
+                },
+                raw,
+                arg_bool(a, "update_content_length").unwrap_or(true),
+                max,
+            )
+            .await
         }
         "resend_request" => {
             let id = need_i64(a, "id")?;
             let max = arg_i64(a, "max_bytes").unwrap_or(8192).clamp(256, 262_144) as usize;
             let p = svc.project().await.map_err(e)?;
-            let r = p.request(id).await.map_err(e)?.ok_or_else(|| format!("no request {id}"))?;
+            let r = p
+                .request(id)
+                .await
+                .map_err(e)?
+                .ok_or_else(|| format!("no request {id}"))?;
             let raw = match arg_str(a, "raw") {
                 Some(s) => http::from_editor(s),
                 None => p.raw(r.raw_id).await.map_err(e)?,
             };
-            send(svc, Connection { host: r.host, port: r.port as u16, is_tls: r.is_tls, sni: None }, raw, true, max).await
+            send(
+                svc,
+                Connection {
+                    host: r.host,
+                    port: r.port as u16,
+                    is_tls: r.is_tls,
+                    sni: None,
+                },
+                raw,
+                true,
+                max,
+            )
+            .await
         }
         "intercept_status" => {
             let held: Vec<Value> = svc
@@ -478,15 +552,28 @@ pub async fn call_tool(svc: &Arc<Service>, name: &str, a: &Value) -> ToolResult 
         "intercept_forward" => {
             let id = need_i64(a, "id")? as u64;
             let ok = svc.forward_intercept(id, arg_str(a, "raw").map(http::from_editor), true);
-            if ok { Ok(json!({ "forwarded": id })) } else { Err(format!("no held message {id}")) }
+            if ok {
+                Ok(json!({ "forwarded": id }))
+            } else {
+                Err(format!("no held message {id}"))
+            }
         }
         "intercept_drop" => {
             let id = need_i64(a, "id")? as u64;
-            if svc.drop_intercept(id) { Ok(json!({ "dropped": id })) } else { Err(format!("no held message {id}")) }
+            if svc.drop_intercept(id) {
+                Ok(json!({ "dropped": id }))
+            } else {
+                Err(format!("no held message {id}"))
+            }
         }
         "list_findings" => {
             let p = svc.project().await.map_err(e)?;
-            let args = FindingArgs { first: Some(limit(a, 50, 500)), reporter: arg_str(a, "reporter").map(str::to_string), descending: true, ..Default::default() };
+            let args = FindingArgs {
+                first: Some(limit(a, 50, 500)),
+                reporter: arg_str(a, "reporter").map(str::to_string),
+                descending: true,
+                ..Default::default()
+            };
             let page = p.findings(&args).await.map_err(e)?;
             let rows: Vec<Value> = page
                 .items
@@ -519,30 +606,50 @@ pub async fn call_tool(svc: &Arc<Service>, name: &str, a: &Value) -> ToolResult 
         }
         "predict_endpoints" => {
             let snap = snapshot(svc, a).await?;
-            Ok(json!({ "predictions": snap.model.predict_endpoints(arg_str(a, "host"), limit(a, 30, 300) as usize) }))
+            Ok(
+                json!({ "predictions": snap.model.predict_endpoints(arg_str(a, "host"), limit(a, 30, 300) as usize) }),
+            )
         }
         "risky_requests" => {
             let snap = snapshot(svc, a).await?;
-            let kinds: Vec<String> = a.get("kinds").and_then(Value::as_array).map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let kinds: Vec<String> = a
+                .get("kinds")
+                .and_then(Value::as_array)
+                .map(|v| {
+                    v.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
             let n = limit(a, 50, 500) as usize;
             let out: Vec<Value> = snap
                 .model
                 .risky(&snap.samples, usize::MAX)
                 .into_iter()
-                .filter(|r| kinds.is_empty() || r.tags.iter().any(|t| kinds.iter().any(|k| k == t.kind)))
+                .filter(|r| {
+                    kinds.is_empty() || r.tags.iter().any(|t| kinds.iter().any(|k| k == t.kind))
+                })
                 .take(n)
                 .map(|r| json!(r))
                 .collect();
-            Ok(json!({ "requests": out, "note": "one entry per endpoint and tag set; `similar` counts the other requests it stands for" }))
+            Ok(
+                json!({ "requests": out, "note": "one entry per endpoint and tag set; `similar` counts the other requests it stands for" }),
+            )
         }
         "find_anomalies" => {
             let snap = snapshot(svc, a).await?;
-            Ok(json!({ "anomalies": snap.model.anomalies(&snap.samples, limit(a, 30, 300) as usize) }))
+            Ok(
+                json!({ "anomalies": snap.model.anomalies(&snap.samples, limit(a, 30, 300) as usize) }),
+            )
         }
         "similar_requests" | "predict_params" | "next_requests" => {
             let id = need_i64(a, "id")?;
             let snap = snapshot(svc, &json!({})).await?;
-            let key = snap.model.endpoint_of(id).cloned().ok_or_else(|| format!("request {id} is not among the analysed requests"))?;
+            let key = snap
+                .model
+                .endpoint_of(id)
+                .cloned()
+                .ok_or_else(|| format!("request {id} is not among the analysed requests"))?;
             Ok(match name {
                 "similar_requests" => {
                     let sims: Vec<Value> = snap
@@ -556,8 +663,12 @@ pub async fn call_tool(svc: &Arc<Service>, name: &str, a: &Value) -> ToolResult 
                         .collect();
                     json!({ "endpoint": endpoint_json(&key), "similar": sims })
                 }
-                "predict_params" => json!({ "endpoint": endpoint_json(&key), "params": snap.model.predict_params(&key, limit(a, 25, 200) as usize) }),
-                _ => json!({ "endpoint": endpoint_json(&key), "next": snap.model.next_requests(&key, limit(a, 10, 100) as usize) }),
+                "predict_params" => {
+                    json!({ "endpoint": endpoint_json(&key), "params": snap.model.predict_params(&key, limit(a, 25, 200) as usize) })
+                }
+                _ => {
+                    json!({ "endpoint": endpoint_json(&key), "next": snap.model.next_requests(&key, limit(a, 10, 100) as usize) })
+                }
             })
         }
         other => Err(format!("unknown tool `{other}`")),
@@ -583,4 +694,3 @@ mod tests {
         assert_eq!(n, names.len());
     }
 }
-

@@ -26,7 +26,11 @@ pub enum AskKind {
 }
 
 impl AskKind {
-    pub const ALL: [AskKind; 3] = [AskKind::Explain, AskKind::FindVulns, AskKind::SuggestPayloads];
+    pub const ALL: [AskKind; 3] = [
+        AskKind::Explain,
+        AskKind::FindVulns,
+        AskKind::SuggestPayloads,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -89,7 +93,9 @@ impl Global for AiStatus {}
 
 /// Record the endpoint state (called whenever a config is loaded or saved).
 pub fn set_status(cfg: &AiConfig, cx: &mut App) {
-    cx.set_global(AiStatus { ready: is_ready(cfg) });
+    cx.set_global(AiStatus {
+        ready: is_ready(cfg),
+    });
 }
 
 /// Whether AI buttons should be enabled.
@@ -98,7 +104,8 @@ pub fn ready(cx: &App) -> bool {
 }
 
 /// The tooltip for an AI button that is disabled because no model is set up.
-pub const NOT_CONFIGURED: &str = "Set up and enable a model endpoint on the AI Assistant page first";
+pub const NOT_CONFIGURED: &str =
+    "Set up and enable a model endpoint on the AI Assistant page first";
 
 /// Bumped when the MCP server list changes, so every chat rebuilds its tool catalogue.
 static TOOLS_GEN: AtomicU64 = AtomicU64::new(0);
@@ -113,7 +120,11 @@ pub fn tools_generation() -> u64 {
 
 /// The one AI button style: violet edge and tint with a sparkle. Callers add
 /// `.on_click(..)` (only when `enabled`) and a tooltip.
-pub fn ai_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabled: bool) -> Stateful<Div> {
+pub fn ai_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+) -> Stateful<Div> {
     let label: SharedString = label.into();
     h_flex()
         .id(id)
@@ -125,9 +136,26 @@ pub fn ai_button(id: impl Into<ElementId>, label: impl Into<SharedString>, enabl
         .border_1()
         .border_color(ca(theme::VIOLET, if enabled { 0.55 } else { 0.22 }))
         .bg(ca(theme::VIOLET, if enabled { 0.10 } else { 0.03 }))
-        .when(enabled, |el| el.cursor_pointer().hover(|s| s.bg(ca(theme::VIOLET, 0.2)).border_color(c(theme::VIOLET))))
-        .child(ui::icon(IconName::Sparkles, 12., if enabled { theme::VIOLET } else { theme::FG_FAINT }))
-        .child(div().text_xs().whitespace_nowrap().text_color(c(if enabled { theme::FG } else { theme::FG_FAINT })).child(label))
+        .when(enabled, |el| {
+            el.cursor_pointer()
+                .hover(|s| s.bg(ca(theme::VIOLET, 0.2)).border_color(c(theme::VIOLET)))
+        })
+        .child(ui::icon(
+            IconName::Sparkles,
+            12.,
+            if enabled {
+                theme::VIOLET
+            } else {
+                theme::FG_FAINT
+            },
+        ))
+        .child(
+            div()
+                .text_xs()
+                .whitespace_nowrap()
+                .text_color(c(if enabled { theme::FG } else { theme::FG_FAINT }))
+                .child(label),
+        )
 }
 
 /// Split id (and `ui_state` key) of the drawer's width.
@@ -140,7 +168,9 @@ pub fn drawer_split(main: AnyElement, drawer: Option<AnyElement>, cx: &App) -> A
     let width = ui_state::split(cx, DRAWER_ID, DRAWER_DEFAULT);
     h_resizable(DRAWER_ID)
         .on_resize(|state, _, cx| {
-            let Some(w) = state.read(cx).sizes().get(1).copied() else { return };
+            let Some(w) = state.read(cx).sizes().get(1).copied() else {
+                return;
+            };
             let w = f32::from(w).round();
             ui_state::update(cx, |s| {
                 s.splits.insert(DRAWER_ID.to_string(), w);
@@ -153,7 +183,15 @@ pub fn drawer_split(main: AnyElement, drawer: Option<AnyElement>, cx: &App) -> A
                     .size(px(width))
                     .size_range(px(300.)..px(960.))
                     .fixed()
-                    .child(div().size_full().min_w_0().bg(c(theme::BG)).border_l_1().border_color(c(theme::LINE)).child(d)),
+                    .child(
+                        div()
+                            .size_full()
+                            .min_w_0()
+                            .bg(c(theme::BG))
+                            .border_l_1()
+                            .border_color(c(theme::LINE))
+                            .child(d),
+                    ),
             )
         })
         .into_any_element()
@@ -164,7 +202,9 @@ pub fn raw_label(raw: &[u8]) -> String {
     let line = raw.split(|b| *b == b'\n').next().unwrap_or_default();
     let line = String::from_utf8_lossy(line);
     let mut parts = line.split_whitespace();
-    let (Some(method), Some(target)) = (parts.next(), parts.next()) else { return String::new() };
+    let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
+        return String::new();
+    };
     let mut target = target.to_string();
     if target.len() > 80 {
         let mut cut = 80;
@@ -193,7 +233,10 @@ mod tests {
 
     #[test]
     fn labels() {
-        assert_eq!(raw_label(b"GET /api/x?y=1 HTTP/1.1\r\nHost: a\r\n\r\n"), "GET /api/x?y=1");
+        assert_eq!(
+            raw_label(b"GET /api/x?y=1 HTTP/1.1\r\nHost: a\r\n\r\n"),
+            "GET /api/x?y=1"
+        );
         assert_eq!(raw_label(b""), "");
         assert_eq!(compact_num(999), "999");
         assert_eq!(compact_num(1234), "1.2k");

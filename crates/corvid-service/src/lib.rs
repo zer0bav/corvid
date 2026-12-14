@@ -11,9 +11,9 @@ pub mod ai_store;
 pub mod ai_stream;
 pub mod ai_tasks;
 pub mod automate;
+pub mod bundle;
 pub mod decoder;
 pub mod dns;
-pub mod bundle;
 pub mod env;
 pub mod files;
 pub mod har;
@@ -28,13 +28,13 @@ pub mod plugins;
 pub mod replay;
 pub mod report;
 pub mod scanner;
+pub mod scope;
 pub mod sequencer;
+pub mod sitemap;
 pub mod streamql;
+pub mod tamper;
 pub mod tools;
 mod tools_ext;
-pub mod scope;
-pub mod sitemap;
-pub mod tamper;
 pub mod transparent;
 pub mod upstream;
 pub mod workflow;
@@ -176,7 +176,8 @@ impl Service {
     /// Drop the cache (after a change or a project switch).
     pub fn invalidate(&self) {
         let mut g = self.snapshot.write().expect("snapshot lock");
-        self.snapshot_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.snapshot_gen
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *g = None;
     }
 
@@ -197,16 +198,32 @@ impl Service {
             }
         }
         let generation = self.snapshot_gen.load(std::sync::atomic::Ordering::SeqCst);
-        let presets = project.docs::<FilterPreset>().await?.into_iter().map(|p| (p.data.alias, p.data.clause)).collect();
-        let mut tamper: Vec<Stored<TamperRule>> = project.docs::<TamperRule>().await?.into_iter().filter(|r| r.enabled).collect();
+        let presets = project
+            .docs::<FilterPreset>()
+            .await?
+            .into_iter()
+            .map(|p| (p.data.alias, p.data.clause))
+            .collect();
+        let mut tamper: Vec<Stored<TamperRule>> = project
+            .docs::<TamperRule>()
+            .await?
+            .into_iter()
+            .filter(|r| r.enabled)
+            .collect();
         tamper.sort_by_key(|r| (r.rank, r.id));
-        let scopes = project.docs::<Scope>().await?.into_iter().map(|s| (s.id, s.data)).collect();
+        let scopes = project
+            .docs::<Scope>()
+            .await?
+            .into_iter()
+            .map(|s| (s.id, s.data))
+            .collect();
         let snap = Arc::new(Snapshot {
             project_id: project.id.clone(),
             presets,
             tamper,
             intercept: self.intercept_options_of(&project).await?,
-            intercept_running: project.kv_get("intercept.status").await?.as_deref() == Some("RUNNING"),
+            intercept_running: project.kv_get("intercept.status").await?.as_deref()
+                == Some("RUNNING"),
             scopes,
             scanner_enabled: project.kv_get("scanner.enabled").await?.as_deref() != Some("false"),
         });
@@ -239,7 +256,10 @@ impl Service {
         scope::validate(&scope)?;
         let p = self.project().await?;
         let out = match id {
-            Some(id) => p.update_doc(id, &scope).await.map_err(|e| not_found(e, id))?,
+            Some(id) => p
+                .update_doc(id, &scope)
+                .await
+                .map_err(|e| not_found(e, id))?,
             None => p.insert_doc(&scope).await?,
         };
         self.changed(ServiceEvent::ScopesChanged);
@@ -247,7 +267,11 @@ impl Service {
     }
 
     pub async fn rename_scope(&self, id: i64, name: &str) -> Result<Stored<Scope>> {
-        let mut s = self.scope(id).await?.ok_or_else(|| Error::UnknownId(id.to_string()))?.data;
+        let mut s = self
+            .scope(id)
+            .await?
+            .ok_or_else(|| Error::UnknownId(id.to_string()))?
+            .data;
         s.name = name.to_string();
         self.save_scope(Some(id), s).await
     }
@@ -260,7 +284,9 @@ impl Service {
 
     pub async fn in_scope(&self, scope_id: i64, host: &str, path: &str) -> Result<bool> {
         let s = self.snapshot().await?;
-        Ok(s.scopes.get(&scope_id).is_none_or(|sc| scope::matches(sc, host, path)))
+        Ok(s.scopes
+            .get(&scope_id)
+            .is_none_or(|sc| scope::matches(sc, host, path)))
     }
 
     // ---- filter presets ----------------------------------------------------------------------
@@ -269,7 +295,11 @@ impl Service {
         Ok(self.project().await?.docs().await?)
     }
 
-    pub async fn save_filter_preset(&self, id: Option<i64>, f: FilterPreset) -> Result<Stored<FilterPreset>> {
+    pub async fn save_filter_preset(
+        &self,
+        id: Option<i64>,
+        f: FilterPreset,
+    ) -> Result<Stored<FilterPreset>> {
         if f.kind == QueryKind::Httpql {
             corvid_httpql::parse(&f.clause)?;
         }
@@ -303,36 +333,67 @@ impl Service {
 
     pub async fn create_finding(&self, f: NewFinding) -> Result<Option<FindingRow>> {
         let p = self.project().await?;
-        let row = p.insert_finding(&f).await.map_err(|e| not_found(e, f.request_id))?;
+        let row = p
+            .insert_finding(&f)
+            .await
+            .map_err(|e| not_found(e, f.request_id))?;
         if let Some(r) = &row {
             self.emit(ServiceEvent::FindingCreated { id: r.id });
         }
         Ok(row)
     }
 
-    pub async fn delete_findings(&self, ids: Option<&[i64]>, reporter: Option<&str>) -> Result<Vec<i64>> {
+    pub async fn delete_findings(
+        &self,
+        ids: Option<&[i64]>,
+        reporter: Option<&str>,
+    ) -> Result<Vec<i64>> {
         let out = self.project().await?.delete_findings(ids, reporter).await?;
         self.emit(ServiceEvent::FindingsChanged);
         Ok(out)
     }
 
-    pub async fn update_finding(&self, id: i64, title: Option<&str>, description: Option<&str>, hidden: Option<bool>) -> Result<Option<FindingRow>> {
-        let out = self.project().await?.update_finding(id, title, description, hidden).await?;
+    pub async fn update_finding(
+        &self,
+        id: i64,
+        title: Option<&str>,
+        description: Option<&str>,
+        hidden: Option<bool>,
+    ) -> Result<Option<FindingRow>> {
+        let out = self
+            .project()
+            .await?
+            .update_finding(id, title, description, hidden)
+            .await?;
         self.emit(ServiceEvent::FindingsChanged);
         Ok(out)
     }
 
     /// Set the severity and/or status of a finding.
-    pub async fn set_finding_triage(&self, id: i64, severity: Option<&str>, status: Option<&str>) -> Result<Option<FindingRow>> {
-        let out = self.project().await?.set_finding_triage(id, severity, status).await.map_err(|e| match e {
-            corvid_store::Error::Conflict(m) => Error::Invalid(m),
-            e => e.into(),
-        })?;
+    pub async fn set_finding_triage(
+        &self,
+        id: i64,
+        severity: Option<&str>,
+        status: Option<&str>,
+    ) -> Result<Option<FindingRow>> {
+        let out = self
+            .project()
+            .await?
+            .set_finding_triage(id, severity, status)
+            .await
+            .map_err(|e| match e {
+                corvid_store::Error::Conflict(m) => Error::Invalid(m),
+                e => e.into(),
+            })?;
         self.emit(ServiceEvent::FindingsChanged);
         Ok(out)
     }
 
-    pub async fn hide_findings(&self, ids: Option<&[i64]>, reporter: Option<&str>) -> Result<Vec<FindingRow>> {
+    pub async fn hide_findings(
+        &self,
+        ids: Option<&[i64]>,
+        reporter: Option<&str>,
+    ) -> Result<Vec<FindingRow>> {
         let out = self.project().await?.hide_findings(ids, reporter).await?;
         self.emit(ServiceEvent::FindingsChanged);
         Ok(out)
@@ -340,24 +401,39 @@ impl Service {
 
     // ---- tamper ------------------------------------------------------------------------------
 
-    pub async fn tamper_collections(&self) -> Result<Vec<(Stored<TamperCollection>, Vec<Stored<TamperRule>>)>> {
+    pub async fn tamper_collections(
+        &self,
+    ) -> Result<Vec<(Stored<TamperCollection>, Vec<Stored<TamperRule>>)>> {
         let p = self.project().await?;
         let mut rules = p.docs::<TamperRule>().await?;
         rules.sort_by_key(|r| (r.rank, r.id));
         let mut cols = p.docs::<TamperCollection>().await?;
         if cols.is_empty() {
-            cols.push(p.insert_doc(&TamperCollection { name: "Default".into() }).await?);
+            cols.push(
+                p.insert_doc(&TamperCollection {
+                    name: "Default".into(),
+                })
+                .await?,
+            );
         }
         Ok(cols
             .into_iter()
             .map(|c| {
-                let r = rules.iter().filter(|r| r.collection_id == c.id).cloned().collect();
+                let r = rules
+                    .iter()
+                    .filter(|r| r.collection_id == c.id)
+                    .cloned()
+                    .collect();
                 (c, r)
             })
             .collect())
     }
 
-    pub async fn save_tamper_collection(&self, id: Option<i64>, name: &str) -> Result<Stored<TamperCollection>> {
+    pub async fn save_tamper_collection(
+        &self,
+        id: Option<i64>,
+        name: &str,
+    ) -> Result<Stored<TamperCollection>> {
         let p = self.project().await?;
         let c = TamperCollection { name: name.into() };
         let out = match id {
@@ -384,23 +460,40 @@ impl Service {
         Ok(self.project().await?.doc(id).await?)
     }
 
-    pub async fn save_tamper_rule(&self, id: Option<i64>, mut rule: TamperRule) -> Result<Stored<TamperRule>> {
+    pub async fn save_tamper_rule(
+        &self,
+        id: Option<i64>,
+        mut rule: TamperRule,
+    ) -> Result<Stored<TamperRule>> {
         tamper::validate(rule.section, &rule.operation)?;
         if let Some(c) = rule.condition.as_deref().filter(|c| !c.trim().is_empty()) {
             corvid_httpql::parse(c)?;
         }
         let p = self.project().await?;
-        if p.doc::<TamperCollection>(rule.collection_id).await?.is_none() {
+        if p.doc::<TamperCollection>(rule.collection_id)
+            .await?
+            .is_none()
+        {
             return Err(Error::UnknownId(rule.collection_id.to_string()));
         }
         let out = match id {
             Some(id) => {
-                let old = p.doc::<TamperRule>(id).await?.ok_or_else(|| Error::UnknownId(id.to_string()))?;
+                let old = p
+                    .doc::<TamperRule>(id)
+                    .await?
+                    .ok_or_else(|| Error::UnknownId(id.to_string()))?;
                 rule.rank = old.rank;
                 p.update_doc(id, &rule).await?
             }
             None => {
-                rule.rank = p.docs::<TamperRule>().await?.iter().map(|r| r.rank).max().unwrap_or(0) + 1;
+                rule.rank = p
+                    .docs::<TamperRule>()
+                    .await?
+                    .iter()
+                    .map(|r| r.rank)
+                    .max()
+                    .unwrap_or(0)
+                    + 1;
                 p.insert_doc(&rule).await?
             }
         };
@@ -410,7 +503,11 @@ impl Service {
 
     pub async fn toggle_tamper_rule(&self, id: i64, enabled: bool) -> Result<Stored<TamperRule>> {
         let p = self.project().await?;
-        let mut r = p.doc::<TamperRule>(id).await?.ok_or_else(|| Error::UnknownId(id.to_string()))?.data;
+        let mut r = p
+            .doc::<TamperRule>(id)
+            .await?
+            .ok_or_else(|| Error::UnknownId(id.to_string()))?
+            .data;
         r.enabled = enabled;
         let out = p.update_doc(id, &r).await?;
         self.changed(ServiceEvent::TamperChanged);
@@ -423,16 +520,25 @@ impl Service {
         Ok(ok)
     }
 
-    pub async fn move_tamper_rule(&self, id: i64, before: Option<i64>, collection_id: Option<i64>) -> Result<()> {
+    pub async fn move_tamper_rule(
+        &self,
+        id: i64,
+        before: Option<i64>,
+        collection_id: Option<i64>,
+    ) -> Result<()> {
         let p = self.project().await?;
         let mut rules = p.docs::<TamperRule>().await?;
         rules.sort_by_key(|r| (r.rank, r.id));
-        let Some(pos) = rules.iter().position(|r| r.id == id) else { return Err(Error::UnknownId(id.to_string())) };
+        let Some(pos) = rules.iter().position(|r| r.id == id) else {
+            return Err(Error::UnknownId(id.to_string()));
+        };
         let mut moving = rules.remove(pos);
         if let Some(c) = collection_id {
             moving.data.collection_id = c;
         }
-        let at = before.and_then(|b| rules.iter().position(|r| r.id == b)).unwrap_or(rules.len());
+        let at = before
+            .and_then(|b| rules.iter().position(|r| r.id == b))
+            .unwrap_or(rules.len());
         rules.insert(at, moving);
         for (i, r) in rules.iter_mut().enumerate() {
             r.data.rank = i as i64 + 1;

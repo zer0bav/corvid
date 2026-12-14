@@ -6,15 +6,15 @@ use std::sync::{Arc, Mutex, Weak};
 
 use chrono::Utc;
 use corvid_core::Source;
+use corvid_httpql::sql::format_date;
 use corvid_proxy::{ws, Target};
 use corvid_store::{NewStream, NewStreamMessage, Project};
-use corvid_httpql::sql::format_date;
 use tokio::sync::mpsc;
 
 use crate::hooks::Parts;
 use crate::intercept::{Decision, Kind, Pending, WsHeld};
-use futures::future::BoxFuture;
 use crate::{Error, Result, Service, ServiceEvent};
+use futures::future::BoxFuture;
 
 /// Injection senders for streams whose relay is still running, keyed by stream
 /// id. The project is kept (weakly) so ids from another project never match.
@@ -24,15 +24,27 @@ pub(crate) struct LiveStreams(Mutex<HashMap<i64, LiveEntry>>);
 type LiveEntry = (Weak<Project>, mpsc::UnboundedSender<ws::Injection>);
 
 impl LiveStreams {
-    fn insert(&self, project: &Arc<Project>, stream_id: i64, tx: mpsc::UnboundedSender<ws::Injection>) {
-        self.0.lock().unwrap().insert(stream_id, (Arc::downgrade(project), tx));
+    fn insert(
+        &self,
+        project: &Arc<Project>,
+        stream_id: i64,
+        tx: mpsc::UnboundedSender<ws::Injection>,
+    ) {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(stream_id, (Arc::downgrade(project), tx));
     }
 
     fn remove(&self, stream_id: i64) {
         self.0.lock().unwrap().remove(&stream_id);
     }
 
-    fn get(&self, project: &Arc<Project>, stream_id: i64) -> Option<mpsc::UnboundedSender<ws::Injection>> {
+    fn get(
+        &self,
+        project: &Arc<Project>,
+        stream_id: i64,
+    ) -> Option<mpsc::UnboundedSender<ws::Injection>> {
         let map = self.0.lock().unwrap();
         let (p, tx) = map.get(&stream_id)?;
         let same = p.upgrade().is_some_and(|p| Arc::ptr_eq(&p, project));
@@ -46,7 +58,9 @@ impl LiveStreams {
     fn ids(&self, project: &Arc<Project>) -> Vec<i64> {
         let map = self.0.lock().unwrap();
         map.iter()
-            .filter(|(_, (p, tx))| !tx.is_closed() && p.upgrade().is_some_and(|p| Arc::ptr_eq(&p, project)))
+            .filter(|(_, (p, tx))| {
+                !tx.is_closed() && p.upgrade().is_some_and(|p| Arc::ptr_eq(&p, project))
+            })
             .map(|(id, _)| *id)
             .collect()
     }
@@ -68,9 +82,16 @@ const RECORD_QUEUE: usize = 4096;
 impl ws::Sink for StreamSink {
     fn record(&self, dir: ws::Direction, msg: ws::Message) {
         if let Err(mpsc::error::TrySendError::Full(_)) = self.tx.try_send((dir, msg)) {
-            let n = self.dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let n = self
+                .dropped
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                + 1;
             if n.is_power_of_two() {
-                tracing::warn!(stream_id = self.stream_id, dropped = n, "websocket recording queue full; messages relayed but not recorded");
+                tracing::warn!(
+                    stream_id = self.stream_id,
+                    dropped = n,
+                    "websocket recording queue full; messages relayed but not recorded"
+                );
             }
         }
     }
@@ -86,12 +107,21 @@ struct StreamInterceptor {
 }
 
 impl ws::Interceptor for StreamInterceptor {
-    fn intercept(&self, dir: ws::Direction, opcode: u8, payload: Vec<u8>) -> BoxFuture<'static, ws::Verdict> {
+    fn intercept(
+        &self,
+        dir: ws::Direction,
+        opcode: u8,
+        payload: Vec<u8>,
+    ) -> BoxFuture<'static, ws::Verdict> {
         let svc = self.svc.clone();
         let (stream_id, target, path) = (self.stream_id, self.target.clone(), self.path.clone());
         Box::pin(async move {
-            let Some(svc) = svc.upgrade() else { return ws::Verdict::Forward(None) };
-            let Ok(snap) = svc.snapshot().await else { return ws::Verdict::Forward(None) };
+            let Some(svc) = svc.upgrade() else {
+                return ws::Verdict::Forward(None);
+            };
+            let Ok(snap) = svc.snapshot().await else {
+                return ws::Verdict::Forward(None);
+            };
             if !snap.intercept_running || !snap.intercept.ws_enabled {
                 return ws::Verdict::Forward(None);
             }
@@ -107,7 +137,11 @@ impl ws::Interceptor for StreamInterceptor {
                 raw: payload,
                 request_raw: None,
                 request_id: None,
-                ws: Some(WsHeld { stream_id, direction: dir, opcode }),
+                ws: Some(WsHeld {
+                    stream_id,
+                    direction: dir,
+                    opcode,
+                }),
                 created_at: Utc::now(),
             };
             match svc.hold(p).await {
@@ -141,7 +175,11 @@ impl Service {
     ) -> Option<ws::Session> {
         let project = self.project().await.ok()?;
         let parts = Parts::of(request);
-        let path = if parts.query.is_empty() { parts.path.clone() } else { format!("{}?{}", parts.path, parts.query) };
+        let path = if parts.query.is_empty() {
+            parts.path.clone()
+        } else {
+            format!("{}?{}", parts.path, parts.query)
+        };
         let stream_id = project
             .insert_stream(&NewStream {
                 host: target.host.clone(),
@@ -177,7 +215,10 @@ impl Service {
                 match drain_project.insert_stream_message(&row).await {
                     Ok(message_id) => {
                         if let Some(svc) = weak.upgrade() {
-                            svc.emit(ServiceEvent::WsMessage { stream_id, message_id });
+                            svc.emit(ServiceEvent::WsMessage {
+                                stream_id,
+                                message_id,
+                            });
                         }
                     }
                     Err(e) => tracing::warn!(error = %e, "failed to store ws message"),
@@ -187,14 +228,29 @@ impl Service {
             if let Some(svc) = weak.upgrade() {
                 svc.ws_live.remove(stream_id);
             }
-            let _ = drain_project.close_stream(stream_id, &format_date(&Utc::now())).await;
+            let _ = drain_project
+                .close_stream(stream_id, &format_date(&Utc::now()))
+                .await;
             if let Some(svc) = weak.upgrade() {
                 svc.emit(ServiceEvent::WsStreamsChanged);
             }
         });
 
-        let interceptor = StreamInterceptor { svc: weak_icp, stream_id, target: target.clone(), path: parts.path.clone() };
-        Some(ws::Session { sink: Arc::new(StreamSink { tx, stream_id, dropped: Default::default() }), inject: Some(inject_rx), interceptor: Some(Arc::new(interceptor)) })
+        let interceptor = StreamInterceptor {
+            svc: weak_icp,
+            stream_id,
+            target: target.clone(),
+            path: parts.path.clone(),
+        };
+        Some(ws::Session {
+            sink: Arc::new(StreamSink {
+                tx,
+                stream_id,
+                dropped: Default::default(),
+            }),
+            inject: Some(inject_rx),
+            interceptor: Some(Arc::new(interceptor)),
+        })
     }
 
     /// Is this stream's relay still running (so messages can be injected)?
@@ -216,15 +272,29 @@ impl Service {
     /// Inject a message into a live WebSocket stream. `to_server` picks the
     /// direction; client→server frames are masked by the relay. The message is
     /// recorded in the stream like any relayed one.
-    pub async fn replay_ws_message(&self, stream_id: i64, to_server: bool, text: bool, payload: Vec<u8>) -> Result<()> {
+    pub async fn replay_ws_message(
+        &self,
+        stream_id: i64,
+        to_server: bool,
+        text: bool,
+        payload: Vec<u8>,
+    ) -> Result<()> {
         let project = self.project().await?;
         let tx = self
             .ws_live
             .get(&project, stream_id)
             .ok_or_else(|| Error::Invalid(format!("websocket stream {stream_id} is not open")))?;
-        let direction = if to_server { ws::Direction::ClientToServer } else { ws::Direction::ServerToClient };
-        tx.send(ws::Injection { direction, opcode: if text { 0x1 } else { 0x2 }, payload })
-            .map_err(|_| Error::Invalid(format!("websocket stream {stream_id} is not open")))
+        let direction = if to_server {
+            ws::Direction::ClientToServer
+        } else {
+            ws::Direction::ServerToClient
+        };
+        tx.send(ws::Injection {
+            direction,
+            opcode: if text { 0x1 } else { 0x2 },
+            payload,
+        })
+        .map_err(|_| Error::Invalid(format!("websocket stream {stream_id} is not open")))
     }
 }
 
@@ -236,9 +306,20 @@ mod tests {
     #[test]
     fn recording_queue_is_bounded() {
         let (tx, mut rx) = mpsc::channel(RECORD_QUEUE);
-        let sink = StreamSink { tx, stream_id: 1, dropped: Default::default() };
+        let sink = StreamSink {
+            tx,
+            stream_id: 1,
+            dropped: Default::default(),
+        };
         for _ in 0..RECORD_QUEUE + 10 {
-            sink.record(ws::Direction::ClientToServer, ws::Message { opcode: 1, payload: b"x".to_vec(), edited: false });
+            sink.record(
+                ws::Direction::ClientToServer,
+                ws::Message {
+                    opcode: 1,
+                    payload: b"x".to_vec(),
+                    edited: false,
+                },
+            );
         }
         assert_eq!(sink.dropped.load(std::sync::atomic::Ordering::Relaxed), 10);
         let mut n = 0;

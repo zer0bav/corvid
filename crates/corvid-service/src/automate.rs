@@ -14,11 +14,19 @@ use crate::{Connection, Error, Result, Service, ServiceEvent};
 pub enum PayloadSet {
     List(Vec<String>),
     /// `start..=end` stepping by `step`.
-    Numbers { start: i64, end: i64, step: i64 },
+    Numbers {
+        start: i64,
+        end: i64,
+        step: i64,
+    },
     /// One empty payload (useful to probe a single position).
     Null,
     /// Every string of `charset` up to `max_len` (brute force).
-    Brute { charset: String, min_len: usize, max_len: usize },
+    Brute {
+        charset: String,
+        min_len: usize,
+        max_len: usize,
+    },
 }
 
 /// Most payloads a single set may produce.
@@ -35,7 +43,9 @@ impl PayloadSet {
         match self {
             PayloadSet::List(v) => {
                 if v.len() > MAX_SET_PAYLOADS {
-                    return Err(Error::Invalid(format!("a payload list may hold at most {MAX_SET_PAYLOADS} entries")));
+                    return Err(Error::Invalid(format!(
+                        "a payload list may hold at most {MAX_SET_PAYLOADS} entries"
+                    )));
                 }
                 Ok(v.clone())
             }
@@ -44,29 +54,48 @@ impl PayloadSet {
                 let mut out = Vec::new();
                 let mut n = *start;
                 // Long ranges are cut at the cap, as before.
-                while ((step > 0 && n <= *end) || (step < 0 && n >= *end)) && out.len() < MAX_SET_PAYLOADS {
+                while ((step > 0 && n <= *end) || (step < 0 && n >= *end))
+                    && out.len() < MAX_SET_PAYLOADS
+                {
                     out.push(n.to_string());
-                    let Some(next) = n.checked_add(step) else { break };
+                    let Some(next) = n.checked_add(step) else {
+                        break;
+                    };
                     n = next;
                 }
                 Ok(out)
             }
             PayloadSet::Null => Ok(vec![String::new()]),
-            PayloadSet::Brute { charset, min_len, max_len } => {
+            PayloadSet::Brute {
+                charset,
+                min_len,
+                max_len,
+            } => {
                 let chars: Vec<char> = charset.chars().collect();
                 if chars.is_empty() {
-                    return Err(Error::Invalid("brute force needs a non-empty charset".into()));
+                    return Err(Error::Invalid(
+                        "brute force needs a non-empty charset".into(),
+                    ));
                 }
                 if *max_len > MAX_BRUTE_LEN {
-                    return Err(Error::Invalid(format!("brute force length is limited to {MAX_BRUTE_LEN}")));
+                    return Err(Error::Invalid(format!(
+                        "brute force length is limited to {MAX_BRUTE_LEN}"
+                    )));
                 }
                 let min = (*min_len).max(1);
                 let mut total: usize = 0;
                 for len in min..=*max_len {
-                    let n = u32::try_from(len).ok().and_then(|l| chars.len().checked_pow(l));
-                    total = n.and_then(|n| total.checked_add(n)).filter(|t| *t <= MAX_SET_PAYLOADS).ok_or_else(|| {
-                        Error::Invalid(format!("brute force would produce more than {MAX_SET_PAYLOADS} payloads"))
-                    })?;
+                    let n = u32::try_from(len)
+                        .ok()
+                        .and_then(|l| chars.len().checked_pow(l));
+                    total = n
+                        .and_then(|n| total.checked_add(n))
+                        .filter(|t| *t <= MAX_SET_PAYLOADS)
+                        .ok_or_else(|| {
+                            Error::Invalid(format!(
+                                "brute force would produce more than {MAX_SET_PAYLOADS} payloads"
+                            ))
+                        })?;
                 }
                 let mut out = Vec::with_capacity(total);
                 for len in min..=*max_len {
@@ -164,11 +193,22 @@ pub struct Runner {
 
 impl Runner {
     pub fn results(&self, session_id: i64) -> Option<AutomateResults> {
-        self.results.lock().expect("automate lock").get(&session_id).cloned()
+        self.results
+            .lock()
+            .expect("automate lock")
+            .get(&session_id)
+            .cloned()
     }
     fn set_total(&self, session_id: i64, total: usize) {
         let mut g = self.results.lock().expect("automate lock");
-        g.insert(session_id, AutomateResults { total, running: true, ..Default::default() });
+        g.insert(
+            session_id,
+            AutomateResults {
+                total,
+                running: true,
+                ..Default::default()
+            },
+        );
     }
     fn push(&self, session_id: i64, entry: AutomateEntry) {
         let mut g = self.results.lock().expect("automate lock");
@@ -177,7 +217,12 @@ impl Runner {
         r.entries.push(entry);
     }
     fn finish(&self, session_id: i64) {
-        if let Some(r) = self.results.lock().expect("automate lock").get_mut(&session_id) {
+        if let Some(r) = self
+            .results
+            .lock()
+            .expect("automate lock")
+            .get_mut(&session_id)
+        {
             r.running = false;
             r.entries.sort_by_key(|e| e.index);
         }
@@ -235,10 +280,18 @@ pub fn position_count(template: &[u8]) -> usize {
 /// tuples is checked against [`MAX_PLANNED`] before any combination is built.
 pub fn plan(config: &AutomateConfig) -> Result<Vec<Vec<String>>> {
     let n = position_count(&config.template).max(1);
-    let sets: Vec<Vec<String>> = config.payload_sets.iter().map(|s| s.values()).collect::<Result<_>>()?;
+    let sets: Vec<Vec<String>> = config
+        .payload_sets
+        .iter()
+        .map(|s| s.values())
+        .collect::<Result<_>>()?;
     let empty = Vec::new();
     let set = |i: usize| sets.get(i).unwrap_or(&empty);
-    let too_many = || Error::Invalid(format!("this configuration would send more than {MAX_PLANNED} requests"));
+    let too_many = || {
+        Error::Invalid(format!(
+            "this configuration would send more than {MAX_PLANNED} requests"
+        ))
+    };
     let total = match config.mode {
         Mode::Sniper => set(0).len().checked_mul(n),
         Mode::BatteringRam => Some(set(0).len()),
@@ -264,13 +317,24 @@ pub fn plan(config: &AutomateConfig) -> Result<Vec<Vec<String>>> {
         Mode::BatteringRam => set(0).iter().map(|v| vec![v.clone(); n]).collect(),
         Mode::Pitchfork => {
             let len = total.unwrap_or(0);
-            (0..len).map(|row| (0..n).map(|i| set(i)[row].clone()).collect()).collect()
+            (0..len)
+                .map(|row| (0..n).map(|i| set(i)[row].clone()).collect())
+                .collect()
         }
         Mode::ClusterBomb => {
             let mut out: Vec<Vec<String>> = vec![vec![]];
             for i in 0..n {
                 let vals = set(i);
-                out = out.iter().flat_map(|prefix| vals.iter().map(move |v| { let mut p = prefix.clone(); p.push(v.clone()); p })).collect();
+                out = out
+                    .iter()
+                    .flat_map(|prefix| {
+                        vals.iter().map(move |v| {
+                            let mut p = prefix.clone();
+                            p.push(v.clone());
+                            p
+                        })
+                    })
+                    .collect();
             }
             out
         }
@@ -290,7 +354,9 @@ impl Drop for RunGuard {
         self.svc.automate.finish(self.session_id);
         self.svc.tasks.finish(self.task_id);
         self.svc.emit(ServiceEvent::TasksChanged);
-        self.svc.emit(ServiceEvent::AutomateChanged { session_id: self.session_id });
+        self.svc.emit(ServiceEvent::AutomateChanged {
+            session_id: self.session_id,
+        });
     }
 }
 
@@ -299,46 +365,88 @@ impl Service {
         Ok(self.project().await?.docs().await?)
     }
 
-    pub async fn automate_session(&self, id: i64) -> Result<Option<corvid_store::Stored<AutomateConfig>>> {
+    pub async fn automate_session(
+        &self,
+        id: i64,
+    ) -> Result<Option<corvid_store::Stored<AutomateConfig>>> {
         Ok(self.project().await?.doc(id).await?)
     }
 
-    pub async fn create_automate_session(&self, config: AutomateConfig) -> Result<corvid_store::Stored<AutomateConfig>> {
+    pub async fn create_automate_session(
+        &self,
+        config: AutomateConfig,
+    ) -> Result<corvid_store::Stored<AutomateConfig>> {
         let s = self.project().await?.insert_doc(&config).await?;
         self.emit(ServiceEvent::AutomateChanged { session_id: s.id });
         Ok(s)
     }
 
-    pub async fn update_automate_session(&self, id: i64, config: AutomateConfig) -> Result<corvid_store::Stored<AutomateConfig>> {
-        let s = self.project().await?.update_doc(id, &config).await.map_err(|_| Error::UnknownId(id.to_string()))?;
+    pub async fn update_automate_session(
+        &self,
+        id: i64,
+        config: AutomateConfig,
+    ) -> Result<corvid_store::Stored<AutomateConfig>> {
+        let s = self
+            .project()
+            .await?
+            .update_doc(id, &config)
+            .await
+            .map_err(|_| Error::UnknownId(id.to_string()))?;
         self.emit(ServiceEvent::AutomateChanged { session_id: id });
         Ok(s)
     }
 
     pub async fn delete_automate_session(&self, id: i64) -> Result<bool> {
-        let ok = self.project().await?.delete_doc::<AutomateConfig>(id).await?;
+        let ok = self
+            .project()
+            .await?
+            .delete_doc::<AutomateConfig>(id)
+            .await?;
         self.emit(ServiceEvent::AutomateChanged { session_id: id });
         Ok(ok)
     }
 
     /// Start running an automate session in the background. Returns the task id.
     pub async fn start_automate(self: &std::sync::Arc<Self>, session_id: i64) -> Result<i64> {
-        let config = self.automate_session(session_id).await?.ok_or_else(|| Error::UnknownId(session_id.to_string()))?.data;
+        let config = self
+            .automate_session(session_id)
+            .await?
+            .ok_or_else(|| Error::UnknownId(session_id.to_string()))?
+            .data;
         let tuples = plan(&config)?;
         self.automate.set_total(session_id, tuples.len());
-        let task = self.tasks.start(crate::replay::TaskKind::Automate, config.name.clone(), session_id);
+        let task = self.tasks.start(
+            crate::replay::TaskKind::Automate,
+            config.name.clone(),
+            session_id,
+        );
         self.emit(ServiceEvent::TasksChanged);
         self.emit(ServiceEvent::AutomateChanged { session_id });
 
         let svc = self.clone();
-        let extract = config.extract.as_deref().and_then(|r| regex::bytes::Regex::new(r).ok());
-        let grep = config.grep.as_deref().and_then(|r| regex::bytes::Regex::new(r).ok());
+        let extract = config
+            .extract
+            .as_deref()
+            .and_then(|r| regex::bytes::Regex::new(r).ok());
+        let grep = config
+            .grep
+            .as_deref()
+            .and_then(|r| regex::bytes::Regex::new(r).ok());
         let handle = tokio::spawn(async move {
             // Declared before the JoinSet so it drops last: on cancel the in-flight
             // sends are aborted first, then the run is marked finished.
-            let _guard = RunGuard { svc: svc.clone(), session_id, task_id: task.id };
-            let settings = crate::ReplaySettings { update_content_length: true, connection_close: true, follow_redirects: false };
-            let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(config.concurrency.clamp(1, 64)));
+            let _guard = RunGuard {
+                svc: svc.clone(),
+                session_id,
+                task_id: task.id,
+            };
+            let settings = crate::ReplaySettings {
+                update_content_length: true,
+                connection_close: true,
+                follow_redirects: false,
+            };
+            let sem =
+                std::sync::Arc::new(tokio::sync::Semaphore::new(config.concurrency.clamp(1, 64)));
             let mut joins = tokio::task::JoinSet::new();
             for (index, payloads) in tuples.into_iter().enumerate() {
                 let permit = sem.clone().acquire_owned().await.expect("semaphore open");
@@ -357,9 +465,13 @@ impl Service {
                         tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                     }
                     let mut sent = send_with_retries(&svc, &conn, raw, &settings, retries).await;
-                    let entry = build_entry(index, payloads, &mut sent, extract.as_ref(), grep.as_ref());
+                    let entry =
+                        build_entry(index, payloads, &mut sent, extract.as_ref(), grep.as_ref());
                     svc.automate.push(session_id, entry);
-                    svc.emit(ServiceEvent::AutomateResult { session_id, task_id: 0 });
+                    svc.emit(ServiceEvent::AutomateResult {
+                        session_id,
+                        task_id: 0,
+                    });
                 });
             }
             while joins.join_next().await.is_some() {}
@@ -369,8 +481,16 @@ impl Service {
     }
 }
 
-async fn send_with_retries(svc: &Service, conn: &Connection, raw: Vec<u8>, settings: &crate::ReplaySettings, retries: u32) -> Result<Sent> {
-    let mut last = svc.send_raw(conn, raw.clone(), corvid_core::Source::Automate, settings).await;
+async fn send_with_retries(
+    svc: &Service,
+    conn: &Connection,
+    raw: Vec<u8>,
+    settings: &crate::ReplaySettings,
+    retries: u32,
+) -> Result<Sent> {
+    let mut last = svc
+        .send_raw(conn, raw.clone(), corvid_core::Source::Automate, settings)
+        .await;
     let mut tries = 0;
     while tries < retries {
         match &last {
@@ -378,12 +498,20 @@ async fn send_with_retries(svc: &Service, conn: &Connection, raw: Vec<u8>, setti
             _ => {}
         }
         tries += 1;
-        last = svc.send_raw(conn, raw.clone(), corvid_core::Source::Automate, settings).await;
+        last = svc
+            .send_raw(conn, raw.clone(), corvid_core::Source::Automate, settings)
+            .await;
     }
     last
 }
 
-fn build_entry(index: usize, payloads: Vec<String>, sent: &mut Result<Sent>, extract: Option<&regex::bytes::Regex>, grep: Option<&regex::bytes::Regex>) -> AutomateEntry {
+fn build_entry(
+    index: usize,
+    payloads: Vec<String>,
+    sent: &mut Result<Sent>,
+    extract: Option<&regex::bytes::Regex>,
+    grep: Option<&regex::bytes::Regex>,
+) -> AutomateEntry {
     match sent {
         Ok(s) => {
             let body = s.response.as_deref().unwrap_or_default();
@@ -395,11 +523,19 @@ fn build_entry(index: usize, payloads: Vec<String>, sent: &mut Result<Sent>, ext
                 length: body.len(),
                 roundtrip_ms: s.roundtrip_ms,
                 error: s.error.clone(),
-                extracted: extract.and_then(|re| re.captures(body)).and_then(|c| c.get(c.len() - 1).or_else(|| c.get(0))).map(|m| String::from_utf8_lossy(m.as_bytes()).into_owned()),
+                extracted: extract
+                    .and_then(|re| re.captures(body))
+                    .and_then(|c| c.get(c.len() - 1).or_else(|| c.get(0)))
+                    .map(|m| String::from_utf8_lossy(m.as_bytes()).into_owned()),
                 grep_match: grep.is_some_and(|re| re.is_match(body)),
             }
         }
-        Err(e) => AutomateEntry { index, payloads, error: Some(e.to_string()), ..Default::default() },
+        Err(e) => AutomateEntry {
+            index,
+            payloads,
+            error: Some(e.to_string()),
+            ..Default::default()
+        },
     }
 }
 
@@ -411,7 +547,10 @@ mod tests {
     fn marker_rendering() {
         let tpl = "GET /\u{a7}X\u{a7}?q=\u{a7}Y\u{a7} HTTP/1.1".as_bytes();
         assert_eq!(position_count(tpl), 2);
-        assert_eq!(render(tpl, &["a".into(), "b".into()]), b"GET /a?q=b HTTP/1.1");
+        assert_eq!(
+            render(tpl, &["a".into(), "b".into()]),
+            b"GET /a?q=b HTTP/1.1"
+        );
     }
 
     #[test]
@@ -431,21 +570,94 @@ mod tests {
         };
         let a = PayloadSet::List(vec!["1".into(), "2".into()]);
         let b = PayloadSet::List(vec!["x".into(), "y".into()]);
-        assert_eq!(plan(&base(Mode::ClusterBomb, vec![a.clone(), b.clone()])).unwrap().len(), 4);
-        assert_eq!(plan(&base(Mode::Pitchfork, vec![a.clone(), b.clone()])).unwrap().len(), 2);
-        assert_eq!(plan(&base(Mode::BatteringRam, vec![a.clone()])).unwrap()[0], vec!["1".to_string(), "1".to_string()]);
+        assert_eq!(
+            plan(&base(Mode::ClusterBomb, vec![a.clone(), b.clone()]))
+                .unwrap()
+                .len(),
+            4
+        );
+        assert_eq!(
+            plan(&base(Mode::Pitchfork, vec![a.clone(), b.clone()]))
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            plan(&base(Mode::BatteringRam, vec![a.clone()])).unwrap()[0],
+            vec!["1".to_string(), "1".to_string()]
+        );
         assert_eq!(plan(&base(Mode::Sniper, vec![a])).unwrap().len(), 4); // 2 payloads × 2 positions
-        assert_eq!(PayloadSet::Numbers { start: 1, end: 5, step: 2 }.values().unwrap(), vec!["1", "3", "5"]);
+        assert_eq!(
+            PayloadSet::Numbers {
+                start: 1,
+                end: 5,
+                step: 2
+            }
+            .values()
+            .unwrap(),
+            vec!["1", "3", "5"]
+        );
 
         // Hostile configurations are rejected before expansion.
-        let big = PayloadSet::Numbers { start: 0, end: 99_999, step: 1 };
+        let big = PayloadSet::Numbers {
+            start: 0,
+            end: 99_999,
+            step: 1,
+        };
         assert!(plan(&base(Mode::ClusterBomb, vec![big.clone(), big.clone()])).is_err());
-        assert!(PayloadSet::Brute { charset: String::new(), min_len: 1, max_len: usize::MAX }.values().is_err());
-        assert!(PayloadSet::Brute { charset: "ab".into(), min_len: 1, max_len: 1_000_000 }.values().is_err());
-        assert!(PayloadSet::Brute { charset: "abcdefghijklmnopqrstuvwxyz".into(), min_len: 1, max_len: 8 }.values().is_err());
-        assert_eq!(PayloadSet::Brute { charset: "ab".into(), min_len: 1, max_len: 2 }.values().unwrap(), vec!["a", "b", "aa", "ab", "ba", "bb"]);
+        assert!(PayloadSet::Brute {
+            charset: String::new(),
+            min_len: 1,
+            max_len: usize::MAX
+        }
+        .values()
+        .is_err());
+        assert!(PayloadSet::Brute {
+            charset: "ab".into(),
+            min_len: 1,
+            max_len: 1_000_000
+        }
+        .values()
+        .is_err());
+        assert!(PayloadSet::Brute {
+            charset: "abcdefghijklmnopqrstuvwxyz".into(),
+            min_len: 1,
+            max_len: 8
+        }
+        .values()
+        .is_err());
+        assert_eq!(
+            PayloadSet::Brute {
+                charset: "ab".into(),
+                min_len: 1,
+                max_len: 2
+            }
+            .values()
+            .unwrap(),
+            vec!["a", "b", "aa", "ab", "ba", "bb"]
+        );
         // Range ending at i64::MAX must not overflow.
-        assert_eq!(PayloadSet::Numbers { start: i64::MAX - 1, end: i64::MAX, step: 1 }.values().unwrap().len(), 2);
-        assert_eq!(PayloadSet::Numbers { start: 0, end: i64::MAX, step: 1 }.values().unwrap().len(), MAX_SET_PAYLOADS);
+        assert_eq!(
+            PayloadSet::Numbers {
+                start: i64::MAX - 1,
+                end: i64::MAX,
+                step: 1
+            }
+            .values()
+            .unwrap()
+            .len(),
+            2
+        );
+        assert_eq!(
+            PayloadSet::Numbers {
+                start: 0,
+                end: i64::MAX,
+                step: 1
+            }
+            .values()
+            .unwrap()
+            .len(),
+            MAX_SET_PAYLOADS
+        );
     }
 }

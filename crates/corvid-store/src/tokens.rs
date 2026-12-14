@@ -14,7 +14,11 @@ pub struct Token {
 pub const ACCESS_TTL_DAYS: i64 = 7;
 
 fn random_token() -> String {
-    format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
 }
 
 impl Workspace {
@@ -37,26 +41,32 @@ impl Workspace {
     }
 
     pub async fn token_valid(&self, access_token: &str) -> Result<bool> {
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_tokens WHERE access_token = ? AND expires_at > ?")
-            .bind(access_token)
-            .bind(now())
-            .fetch_one(&self.pool)
-            .await?;
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM auth_tokens WHERE access_token = ? AND expires_at > ?",
+        )
+        .bind(access_token)
+        .bind(now())
+        .fetch_one(&self.pool)
+        .await?;
         Ok(n > 0)
     }
 
     /// Exchange a refresh token for a new token pair (the old pair is revoked).
     pub async fn refresh_token(&self, refresh_token: &str) -> Result<Token> {
-        let kind: String = sqlx::query_scalar("DELETE FROM auth_tokens WHERE refresh_token = ? RETURNING kind")
-            .bind(refresh_token)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(Error::NotFound)?;
+        let kind: String =
+            sqlx::query_scalar("DELETE FROM auth_tokens WHERE refresh_token = ? RETURNING kind")
+                .bind(refresh_token)
+                .fetch_optional(&self.pool)
+                .await?
+                .ok_or(Error::NotFound)?;
         self.issue_token(&kind).await
     }
 
     pub async fn revoke_token(&self, access_token: &str) -> Result<()> {
-        sqlx::query("DELETE FROM auth_tokens WHERE access_token = ?").bind(access_token).execute(&self.pool).await?;
+        sqlx::query("DELETE FROM auth_tokens WHERE access_token = ?")
+            .bind(access_token)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 }

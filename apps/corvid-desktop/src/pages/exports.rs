@@ -1,13 +1,13 @@
 //! Exports: render matched traffic as cURL, Python, HAR, JSON or CSV.
 
+use corvid_core::http;
+use corvid_store::{PageArgs, RequestRow};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::{v_flex, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gpui_kit::assets::IconName;
-use corvid_core::http;
-use corvid_store::{PageArgs, RequestRow};
 use serde_json::{json, Value};
 
 use crate::backend::BackendHandle;
@@ -41,7 +41,13 @@ impl Format {
             Format::Csv => "",
         }
     }
-    const ALL: [Format; 5] = [Format::Curl, Format::Python, Format::Har, Format::Json, Format::Csv];
+    const ALL: [Format; 5] = [
+        Format::Curl,
+        Format::Python,
+        Format::Har,
+        Format::Json,
+        Format::Csv,
+    ];
 }
 
 fn presets(_: &str) -> Option<String> {
@@ -62,15 +68,29 @@ pub struct ExportsPage {
 
 impl ExportsPage {
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("HTTPQL filter (blank = everything)"));
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("HTTPQL filter (blank = everything)")
+        });
         let output = ui::code_editor(window, cx, "json");
-        let subs = vec![cx.subscribe_in(&filter, window, |this, state, ev: &InputEvent, _, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
-                this.applied = state.read(cx).value().to_string();
-                this.generate(cx);
-            }
-        })];
-        ExportsPage { backend, filter, applied: String::new(), format: Format::Curl, output, count: 0, status: None, pending: None, _subs: subs }
+        let subs = vec![
+            cx.subscribe_in(&filter, window, |this, state, ev: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    this.applied = state.read(cx).value().to_string();
+                    this.generate(cx);
+                }
+            }),
+        ];
+        ExportsPage {
+            backend,
+            filter,
+            applied: String::new(),
+            format: Format::Curl,
+            output,
+            count: 0,
+            status: None,
+            pending: None,
+            _subs: subs,
+        }
     }
 
     fn generate(&mut self, cx: &mut Context<Self>) {
@@ -80,9 +100,19 @@ impl ExportsPage {
         self.status = Some("Generating…".into());
         cx.notify();
         let fut = self.backend.call(async move {
-            let p = ws.current().await.ok_or_else(|| "No project selected".to_string())?;
-            let args = PageArgs { last: Some(500), filter: (!filter.trim().is_empty()).then_some(filter), ..Default::default() };
-            let page = p.requests(&args, &presets).await.map_err(|e| e.to_string())?;
+            let p = ws
+                .current()
+                .await
+                .ok_or_else(|| "No project selected".to_string())?;
+            let args = PageArgs {
+                last: Some(500),
+                filter: (!filter.trim().is_empty()).then_some(filter),
+                ..Default::default()
+            };
+            let page = p
+                .requests(&args, &presets)
+                .await
+                .map_err(|e| e.to_string())?;
             let mut rows: Vec<RequestRow> = page.items.into_iter().map(|(_, r)| r).collect();
             rows.reverse();
             // Pull raw bytes for each row.
@@ -119,8 +149,16 @@ type Item = (RequestRow, Vec<u8>, Option<Vec<u8>>);
 
 fn render(format: Format, items: &[Item]) -> (String, usize) {
     let text = match format {
-        Format::Curl => items.iter().map(|(r, raw, _)| http::to_curl(raw, &r.host, r.port as u16, r.is_tls)).collect::<Vec<_>>().join("\n\n"),
-        Format::Python => items.iter().map(|(r, raw, _)| http::to_python(raw, &r.host, r.port as u16, r.is_tls)).collect::<Vec<_>>().join("\n\n"),
+        Format::Curl => items
+            .iter()
+            .map(|(r, raw, _)| http::to_curl(raw, &r.host, r.port as u16, r.is_tls))
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        Format::Python => items
+            .iter()
+            .map(|(r, raw, _)| http::to_python(raw, &r.host, r.port as u16, r.is_tls))
+            .collect::<Vec<_>>()
+            .join("\n\n"),
         Format::Har => serde_json::to_string_pretty(&har(items)).unwrap_or_default(),
         Format::Json => serde_json::to_string_pretty(&json_rows(items)).unwrap_or_default(),
         Format::Csv => csv(items),
@@ -129,7 +167,12 @@ fn render(format: Format, items: &[Item]) -> (String, usize) {
 }
 
 fn headers_json(head: &http::Head) -> Value {
-    Value::Array(head.headers.iter().map(|h| json!({"name": h.name, "value": h.value})).collect())
+    Value::Array(
+        head.headers
+            .iter()
+            .map(|h| json!({"name": h.name, "value": h.value}))
+            .collect(),
+    )
 }
 
 fn har(items: &[Item]) -> Value {
@@ -185,8 +228,16 @@ fn csv(items: &[Item]) -> String {
         }
     };
     for (r, _, _) in items {
-        let status = r.response.as_ref().map(|s| s.status_code.to_string()).unwrap_or_default();
-        let length = r.response.as_ref().map(|s| s.length.to_string()).unwrap_or_default();
+        let status = r
+            .response
+            .as_ref()
+            .map(|s| s.status_code.to_string())
+            .unwrap_or_default();
+        let length = r
+            .response
+            .as_ref()
+            .map(|s| s.length.to_string())
+            .unwrap_or_default();
         out.push_str(&format!(
             "{},{},{},{},{},{},{},{},{}\n",
             r.id,
@@ -223,22 +274,44 @@ impl Render for ExportsPage {
                     .child(div().flex_1().child(Input::new(&self.filter)))
                     .children(Format::ALL.iter().map(|&f| {
                         let active = f == current;
-                        ui::chip(SharedString::from(f.label()), f.label(), active)
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        ui::chip(SharedString::from(f.label()), f.label(), active).on_click(
+                            cx.listener(move |this, _, _, cx| {
                                 this.format = f;
                                 this.generate(cx);
-                            }))
+                            }),
+                        )
                     }))
                     .child({
                         let out = self.output.clone();
-                        Button::new("copy").icon(IconName::Copy).label("Copy").small().ghost().on_click(move |_, _, cx| {
-                            let t = out.read(cx).value().to_string();
-                            cx.write_to_clipboard(ClipboardItem::new_string(t));
-                        })
+                        Button::new("copy")
+                            .icon(IconName::Copy)
+                            .label("Copy")
+                            .small()
+                            .ghost()
+                            .on_click(move |_, _, cx| {
+                                let t = out.read(cx).value().to_string();
+                                cx.write_to_clipboard(ClipboardItem::new_string(t));
+                            })
                     })
-                    .child(Button::new("gen").icon(IconName::Download).label("Export").small().primary().on_click(cx.listener(|this, _, _, cx| this.generate(cx)))),
+                    .child(
+                        Button::new("gen")
+                            .icon(IconName::Download)
+                            .label("Export")
+                            .small()
+                            .primary()
+                            .on_click(cx.listener(|this, _, _, cx| this.generate(cx))),
+                    ),
             )
-            .when_some(self.status.clone(), |el, s| el.child(div().px_3().py_1().text_xs().text_color(c(theme::FG_DIM)).child(s)))
+            .when_some(self.status.clone(), |el, s| {
+                el.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_xs()
+                        .text_color(c(theme::FG_DIM))
+                        .child(s),
+                )
+            })
             .child(ui::editor(&self.output, true))
     }
 }

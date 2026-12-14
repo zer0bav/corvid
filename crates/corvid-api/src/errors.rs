@@ -50,11 +50,16 @@ pub struct AuthenticationUserError {
 }
 
 pub fn other(code: &str) -> OtherUserError {
-    OtherUserError { code: code.to_string() }
+    OtherUserError {
+        code: code.to_string(),
+    }
 }
 
 pub fn unknown_id(id: impl Into<String>) -> UnknownIdUserError {
-    UnknownIdUserError { id: ID(id.into()), code: "UNKNOWN_ID".into() }
+    UnknownIdUserError {
+        id: ID(id.into()),
+        code: "UNKNOWN_ID".into(),
+    }
 }
 
 #[derive(Union)]

@@ -1,5 +1,8 @@
 //! WS History: WebSocket streams and the messages that flowed through them.
 
+use corvid_service::streamql::{self, MsgView};
+use corvid_store::{StreamMessageRow, StreamRow};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::menu::ContextMenuExt as _;
@@ -7,9 +10,6 @@ use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::{h_flex, v_flex, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gpui_kit::assets::IconName;
-use corvid_service::streamql::{self, MsgView};
-use corvid_store::{StreamMessageRow, StreamRow};
 
 use crate::app::recv;
 use crate::backend::BackendHandle;
@@ -43,7 +43,11 @@ pub struct WsHistoryPage {
 impl WsHistoryPage {
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let detail = cx.new(|cx| MessageDetail::new(false, window, cx));
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("StreamQL: dir:c2s AND contains:token  ·  regex:\"id=\\d+\"  ·  len:>100"));
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(
+                "StreamQL: dir:c2s AND contains:token  ·  regex:\"id=\\d+\"  ·  len:>100",
+            )
+        });
         let mut this = WsHistoryPage {
             backend,
             streams: Vec::new(),
@@ -73,8 +77,19 @@ impl WsHistoryPage {
         let fut = self.backend.call(async move {
             let live = svc.live_ws_stream_ids().await;
             let p = ws.current().await?;
-            let args = corvid_store::PageArgs { first: Some(2000), last: None, after: None, before: None, filter: None };
-            p.streams(&args).await.ok().map(|page| (page.items.into_iter().map(|(_, s)| s).collect::<Vec<_>>(), live))
+            let args = corvid_store::PageArgs {
+                first: Some(2000),
+                last: None,
+                after: None,
+                before: None,
+                filter: None,
+            };
+            p.streams(&args).await.ok().map(|page| {
+                (
+                    page.items.into_iter().map(|(_, s)| s).collect::<Vec<_>>(),
+                    live,
+                )
+            })
         });
         cx.spawn(async move |this, cx| {
             let got = fut.await.ok().flatten();
@@ -84,7 +99,10 @@ impl WsHistoryPage {
                     this.live = live.into_iter().collect();
                     // Dev aid (like CORVID_PAGE): preselect a stream by id.
                     if this.selected_stream.is_none() {
-                        if let Some(id) = std::env::var("CORVID_WS_STREAM").ok().and_then(|v| v.parse::<i64>().ok()) {
+                        if let Some(id) = std::env::var("CORVID_WS_STREAM")
+                            .ok()
+                            .and_then(|v| v.parse::<i64>().ok())
+                        {
                             if this.streams.iter().any(|s| s.id == id) {
                                 this.select_stream(id, cx);
                             }
@@ -153,7 +171,9 @@ impl WsHistoryPage {
             while let Ok(ev) = recv(&mut rx).await {
                 let alive = this.update(cx, |this, cx| match ev {
                     corvid_service::ServiceEvent::WsStreamsChanged => this.reload_streams(cx),
-                    corvid_service::ServiceEvent::WsMessage { stream_id, .. } if this.selected_stream == Some(stream_id) => {
+                    corvid_service::ServiceEvent::WsMessage { stream_id, .. }
+                        if this.selected_stream == Some(stream_id) =>
+                    {
                         this.reload_messages(stream_id, cx);
                     }
                     _ => {}
@@ -175,14 +195,23 @@ impl WsHistoryPage {
             let open = self.live.contains(&id);
             // The upgrade request, when recorded: right-click sends it anywhere.
             let request_id = s.request_id;
-            ui::list_row(("stream", id as usize), IconName::Cable, label, None, selected)
-                .on_click(cx.listener(move |this, _, _, cx| this.select_stream(id, cx)))
-                .child(ui::tag(s.protocol.clone(), c(theme::ACCENT)))
-                .child(ui::tag(if open { "live" } else { "closed" }, c(if open { theme::OK } else { theme::FG_FAINT })))
-                .context_menu(move |menu, _, _| match request_id {
-                    Some(rid) => ui::request_menu(menu.label("Upgrade request"), rid),
-                    None => menu.label("No upgrade request recorded"),
-                })
+            ui::list_row(
+                ("stream", id as usize),
+                IconName::Cable,
+                label,
+                None,
+                selected,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.select_stream(id, cx)))
+            .child(ui::tag(s.protocol.clone(), c(theme::ACCENT)))
+            .child(ui::tag(
+                if open { "live" } else { "closed" },
+                c(if open { theme::OK } else { theme::FG_FAINT }),
+            ))
+            .context_menu(move |menu, _, _| match request_id {
+                Some(rid) => ui::request_menu(menu.label("Upgrade request"), rid),
+                None => menu.label("No upgrade request recorded"),
+            })
         });
         v_flex().size_full().children(rows)
     }
@@ -191,7 +220,12 @@ impl WsHistoryPage {
     fn passes(&self, m: &StreamMessageRow, payload: &[u8]) -> bool {
         match &self.query {
             None => true,
-            Some(q) => q.matches(&MsgView { direction: &m.direction, format: &m.format, length: m.length as usize, payload }),
+            Some(q) => q.matches(&MsgView {
+                direction: &m.direction,
+                format: &m.format,
+                length: m.length as usize,
+                payload,
+            }),
         }
     }
 
@@ -213,20 +247,36 @@ impl WsHistoryPage {
 
     fn message_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         if self.selected_stream.is_none() {
-            return v_flex().size_full().child(ui::empty_state(IconName::Cable, "Select a stream", "WebSocket connections that pass through the proxy are listed on the left."));
+            return v_flex().size_full().child(ui::empty_state(
+                IconName::Cable,
+                "Select a stream",
+                "WebSocket connections that pass through the proxy are listed on the left.",
+            ));
         }
         if self.messages.is_empty() {
             return v_flex().size_full().child(ui::empty("No messages yet"));
         }
-        let visible: Vec<&(StreamMessageRow, Vec<u8>)> = self.messages.iter().filter(|(m, p)| self.passes(m, p)).collect();
+        let visible: Vec<&(StreamMessageRow, Vec<u8>)> = self
+            .messages
+            .iter()
+            .filter(|(m, p)| self.passes(m, p))
+            .collect();
         if visible.is_empty() {
-            return v_flex().size_full().child(ui::empty_state(IconName::SearchX, "No messages match the filter", ""));
+            return v_flex().size_full().child(ui::empty_state(
+                IconName::SearchX,
+                "No messages match the filter",
+                "",
+            ));
         }
         let rows = visible.into_iter().map(|(m, _)| {
             let msg = m.clone();
             let selected = self.selected_msg == Some(m.id);
             let to_server = m.direction == "CLIENT_TO_SERVER";
-            let arrow = if to_server { IconName::ArrowUp } else { IconName::ArrowDown };
+            let arrow = if to_server {
+                IconName::ArrowUp
+            } else {
+                IconName::ArrowDown
+            };
             let arrow_color = if to_server { theme::ACCENT } else { theme::OK };
             h_flex()
                 .px_2()
@@ -251,17 +301,26 @@ impl WsHistoryPage {
     /// Copy the selected message (payload, direction, format) into the composer.
     fn load_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected_msg else { return };
-        let Some((m, payload)) = self.messages.iter().find(|(m, _)| m.id == id) else { return };
+        let Some((m, payload)) = self.messages.iter().find(|(m, _)| m.id == id) else {
+            return;
+        };
         self.compose_to_server = m.direction == "CLIENT_TO_SERVER";
         self.compose_binary = m.format != "TEXT";
-        let text = if self.compose_binary { to_hex(payload) } else { String::from_utf8_lossy(payload).into_owned() };
-        self.compose.update(cx, |e, cx| e.set_value(text, window, cx));
+        let text = if self.compose_binary {
+            to_hex(payload)
+        } else {
+            String::from_utf8_lossy(payload).into_owned()
+        };
+        self.compose
+            .update(cx, |e, cx| e.set_value(text, window, cx));
         self.compose_status = None;
         cx.notify();
     }
 
     fn send_compose(&mut self, cx: &mut Context<Self>) {
-        let Some(stream_id) = self.selected_stream else { return };
+        let Some(stream_id) = self.selected_stream else {
+            return;
+        };
         if self.sending {
             return;
         }
@@ -283,13 +342,24 @@ impl WsHistoryPage {
         self.compose_status = None;
         cx.notify();
         let svc = self.backend.service();
-        let fut = self.backend.call(async move { svc.replay_ws_message(stream_id, to_server, text, payload).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            svc.replay_ws_message(stream_id, to_server, text, payload)
+                .await
+                .map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
                 this.sending = false;
                 this.compose_status = Some(match r {
-                    Ok(()) => (true, if to_server { "Sent to server".into() } else { "Sent to client".into() }),
+                    Ok(()) => (
+                        true,
+                        if to_server {
+                            "Sent to server".into()
+                        } else {
+                            "Sent to client".into()
+                        },
+                    ),
                     Err(e) => (false, e.into()),
                 });
                 cx.notify();
@@ -324,10 +394,16 @@ impl WsHistoryPage {
     }
 
     fn composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let live = self.selected_stream.is_some_and(|id| self.live.contains(&id));
+        let live = self
+            .selected_stream
+            .is_some_and(|id| self.live.contains(&id));
         let toggle = |id: &'static str, label: &'static str, on: bool| {
             let b = Button::new(id).small().label(label);
-            if on { b.primary() } else { b.ghost() }
+            if on {
+                b.primary()
+            } else {
+                b.ghost()
+            }
         };
         v_flex()
             .flex_none()
@@ -344,17 +420,35 @@ impl WsHistoryPage {
                             .flex_wrap()
                             .gap_1()
                             .items_center()
-                            .child(toggle("ws-to-server", "To server", self.compose_to_server).on_click(cx.listener(|this, _, _, cx| {
-                                this.compose_to_server = true;
-                                cx.notify();
-                            })))
-                            .child(toggle("ws-to-client", "To client", !self.compose_to_server).on_click(cx.listener(|this, _, _, cx| {
-                                this.compose_to_server = false;
-                                cx.notify();
-                            })))
+                            .child(
+                                toggle("ws-to-server", "To server", self.compose_to_server)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.compose_to_server = true;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                toggle("ws-to-client", "To client", !self.compose_to_server)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.compose_to_server = false;
+                                        cx.notify();
+                                    })),
+                            )
                             .child(div().w(px(8.)))
-                            .child(toggle("ws-fmt-text", "Text", !self.compose_binary).on_click(cx.listener(|this, _, window, cx| this.set_binary(false, window, cx))))
-                            .child(toggle("ws-fmt-bin", "Binary (hex)", self.compose_binary).on_click(cx.listener(|this, _, window, cx| this.set_binary(true, window, cx))))
+                            .child(
+                                toggle("ws-fmt-text", "Text", !self.compose_binary).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.set_binary(false, window, cx)
+                                    }),
+                                ),
+                            )
+                            .child(
+                                toggle("ws-fmt-bin", "Binary (hex)", self.compose_binary).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.set_binary(true, window, cx)
+                                    }),
+                                ),
+                            )
                             .child(div().flex_1().min_w(px(8.)))
                             .child(
                                 Button::new("ws-load")
@@ -362,18 +456,34 @@ impl WsHistoryPage {
                                     .small()
                                     .label("Load selected")
                                     .disabled(self.selected_msg.is_none())
-                                    .on_click(cx.listener(|this, _, window, cx| this.load_selected(window, cx))),
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.load_selected(window, cx)
+                                    })),
                             ),
                     )
-                    .child(div().h(px(96.)).border_1().border_color(c(theme::LINE)).child(Editor::new(&self.compose).h_full().bordered(false)))
+                    .child(
+                        div()
+                            .h(px(96.))
+                            .border_1()
+                            .border_color(c(theme::LINE))
+                            .child(Editor::new(&self.compose).h_full().bordered(false)),
+                    )
                     .child(
                         h_flex()
                             .gap_2()
                             .items_center()
                             .child(match (&self.compose_status, live) {
-                                (Some((ok, msg)), _) => div().flex_1().text_xs().text_color(c(if *ok { theme::OK } else { theme::ERR })).child(msg.clone()),
-                                (None, true) => div().flex_1().child(ui::caption("The message is injected into the live connection and recorded")),
-                                (None, false) => div().flex_1().child(ui::caption("This stream is closed; only live streams accept messages")),
+                                (Some((ok, msg)), _) => div()
+                                    .flex_1()
+                                    .text_xs()
+                                    .text_color(c(if *ok { theme::OK } else { theme::ERR }))
+                                    .child(msg.clone()),
+                                (None, true) => div().flex_1().child(ui::caption(
+                                    "The message is injected into the live connection and recorded",
+                                )),
+                                (None, false) => div().flex_1().child(ui::caption(
+                                    "This stream is closed; only live streams accept messages",
+                                )),
                             })
                             .child(
                                 Button::new("ws-send")
@@ -393,7 +503,14 @@ impl Render for WsHistoryPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_filter(cx);
         let total = self.messages.len();
-        let shown = if self.query.is_some() { self.messages.iter().filter(|(m, p)| self.passes(m, p)).count() } else { total };
+        let shown = if self.query.is_some() {
+            self.messages
+                .iter()
+                .filter(|(m, p)| self.passes(m, p))
+                .count()
+        } else {
+            total
+        };
         h_resizable("ws-split")
             .child(resizable_panel().size(px(360.)).child(
                 v_flex()
@@ -437,16 +554,33 @@ impl Render for WsHistoryPage {
 
 /// Bytes as space-separated hex pairs, 16 per line.
 fn to_hex(b: &[u8]) -> String {
-    b.chunks(16).map(|row| row.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n")
+    b.chunks(16)
+        .map(|row| {
+            row.iter()
+                .map(|x| format!("{x:02x}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Parse hex, ignoring whitespace and an optional `0x` prefix per byte group.
 fn from_hex(s: &str) -> Result<Vec<u8>, String> {
-    let digits: String = s.split_whitespace().map(|w| w.trim_start_matches("0x")).collect();
+    let digits: String = s
+        .split_whitespace()
+        .map(|w| w.trim_start_matches("0x"))
+        .collect();
     if !digits.len().is_multiple_of(2) {
         return Err("Hex needs an even number of digits".into());
     }
-    (0..digits.len()).step_by(2).map(|i| u8::from_str_radix(&digits[i..i + 2], 16).map_err(|_| format!("Not hex: {}", &digits[i..i + 2]))).collect()
+    (0..digits.len())
+        .step_by(2)
+        .map(|i| {
+            u8::from_str_radix(&digits[i..i + 2], 16)
+                .map_err(|_| format!("Not hex: {}", &digits[i..i + 2]))
+        })
+        .collect()
 }
 
 #[cfg(test)]

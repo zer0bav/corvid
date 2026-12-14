@@ -82,7 +82,10 @@ impl Codec {
     }
 
     pub fn is_hash(self) -> bool {
-        matches!(self, Codec::Md5 | Codec::Sha1 | Codec::Sha256 | Codec::Sha512)
+        matches!(
+            self,
+            Codec::Md5 | Codec::Sha1 | Codec::Sha256 | Codec::Sha512
+        )
     }
 }
 
@@ -91,8 +94,12 @@ pub fn encode(c: Codec, input: &[u8]) -> Result<Vec<u8>, String> {
     Ok(match c {
         Codec::Base64 => STANDARD.encode(input).into_bytes(),
         Codec::Base64Url | Codec::Jwt => URL_SAFE_NO_PAD.encode(input).into_bytes(),
-        Codec::Url => corvid_core::http::url_encode(&String::from_utf8_lossy(input), false).into_bytes(),
-        Codec::UrlAll => corvid_core::http::url_encode(&String::from_utf8_lossy(input), true).into_bytes(),
+        Codec::Url => {
+            corvid_core::http::url_encode(&String::from_utf8_lossy(input), false).into_bytes()
+        }
+        Codec::UrlAll => {
+            corvid_core::http::url_encode(&String::from_utf8_lossy(input), true).into_bytes()
+        }
         Codec::Html => {
             let mut s = String::new();
             for ch in String::from_utf8_lossy(input).chars() {
@@ -114,7 +121,9 @@ pub fn encode(c: Codec, input: &[u8]) -> Result<Vec<u8>, String> {
             .map(|u| format!("\\u{u:04x}"))
             .collect::<String>()
             .into_bytes(),
-        Codec::Gzip => STANDARD.encode(oc_gzip(input).map_err(|e| e.to_string())?).into_bytes(),
+        Codec::Gzip => STANDARD
+            .encode(oc_gzip(input).map_err(|e| e.to_string())?)
+            .into_bytes(),
         Codec::Md5 => hex(&md5::Md5::digest(input)),
         Codec::Sha1 => hex(&sha1::Sha1::digest(input)),
         Codec::Sha256 => hex(&sha2::Sha256::digest(input)),
@@ -129,7 +138,10 @@ fn oc_gzip(data: &[u8]) -> std::io::Result<Vec<u8>> {
 }
 
 fn hex(b: &[u8]) -> Vec<u8> {
-    b.iter().map(|x| format!("{x:02x}")).collect::<String>().into_bytes()
+    b.iter()
+        .map(|x| format!("{x:02x}"))
+        .collect::<String>()
+        .into_bytes()
 }
 
 pub fn decode(c: Codec, input: &[u8]) -> Result<Vec<u8>, String> {
@@ -141,7 +153,9 @@ pub fn decode(c: Codec, input: &[u8]) -> Result<Vec<u8>, String> {
             let padded = pad(&cleaned.replace('-', "+").replace('_', "/"));
             STANDARD.decode(padded).map_err(|e| e.to_string())?
         }
-        Codec::Base64Url => URL_SAFE_NO_PAD.decode(t.trim_end_matches('=')).map_err(|e| e.to_string())?,
+        Codec::Base64Url => URL_SAFE_NO_PAD
+            .decode(t.trim_end_matches('='))
+            .map_err(|e| e.to_string())?,
         Codec::Url | Codec::UrlAll => corvid_core::http::url_decode(t, true).into_bytes(),
         Codec::Html => html_decode(&text).into_bytes(),
         Codec::Hex => {
@@ -149,7 +163,10 @@ pub fn decode(c: Codec, input: &[u8]) -> Result<Vec<u8>, String> {
             if !clean.len().is_multiple_of(2) {
                 return Err("odd number of hex digits".into());
             }
-            (0..clean.len()).step_by(2).map(|i| u8::from_str_radix(&clean[i..i + 2], 16).map_err(|e| e.to_string())).collect::<Result<_, _>>()?
+            (0..clean.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&clean[i..i + 2], 16).map_err(|e| e.to_string()))
+                .collect::<Result<_, _>>()?
         }
         Codec::Unicode => unicode_decode(&text).into_bytes(),
         Codec::Gzip => {
@@ -157,15 +174,24 @@ pub fn decode(c: Codec, input: &[u8]) -> Result<Vec<u8>, String> {
             gunzip_limited(&raw).ok_or("invalid gzip data")?
         }
         Codec::Jwt => jwt_decode(t)?.into_bytes(),
-        Codec::Md5 | Codec::Sha1 | Codec::Sha256 | Codec::Sha512 => return Err("hashes cannot be decoded".into()),
+        Codec::Md5 | Codec::Sha1 | Codec::Sha256 | Codec::Sha512 => {
+            return Err("hashes cannot be decoded".into())
+        }
     })
 }
 
 /// Gunzip with the output capped (decompression bombs); a cut output ends with a note.
 fn gunzip_limited(data: &[u8]) -> Option<Vec<u8>> {
-    let (mut out, truncated) = corvid_core::http::read_limited(flate2::read::MultiGzDecoder::new(data))?;
+    let (mut out, truncated) =
+        corvid_core::http::read_limited(flate2::read::MultiGzDecoder::new(data))?;
     if truncated {
-        out.extend_from_slice(format!("\n[output truncated at {} bytes]", corvid_core::http::MAX_DECOMPRESSED).as_bytes());
+        out.extend_from_slice(
+            format!(
+                "\n[output truncated at {} bytes]",
+                corvid_core::http::MAX_DECOMPRESSED
+            )
+            .as_bytes(),
+        );
     }
     Some(out)
 }
@@ -198,7 +224,9 @@ fn html_decode(s: &str) -> String {
             "quot" => Some('"'),
             "apos" => Some('\''),
             "nbsp" => Some('\u{a0}'),
-            e if e.starts_with("#x") || e.starts_with("#X") => u32::from_str_radix(&e[2..], 16).ok().and_then(char::from_u32),
+            e if e.starts_with("#x") || e.starts_with("#X") => u32::from_str_radix(&e[2..], 16)
+                .ok()
+                .and_then(char::from_u32),
             e if e.starts_with('#') => e[1..].parse().ok().and_then(char::from_u32),
             _ => None,
         };
@@ -231,7 +259,13 @@ fn unicode_decode(s: &str) -> String {
     while i < b.len() {
         if b[i] == b'\\' && i + 6 <= b.len() && (b[i + 1] == b'u' || b[i + 1] == b'U') {
             let digits = &b[i + 2..i + 6];
-            if let Some(u) = digits.iter().all(u8::is_ascii_hexdigit).then(|| std::str::from_utf8(digits).ok()).flatten().and_then(|d| u16::from_str_radix(d, 16).ok()) {
+            if let Some(u) = digits
+                .iter()
+                .all(u8::is_ascii_hexdigit)
+                .then(|| std::str::from_utf8(digits).ok())
+                .flatten()
+                .and_then(|d| u16::from_str_radix(d, 16).ok())
+            {
                 units.push(u);
                 i += 6;
                 continue;
@@ -253,21 +287,33 @@ pub fn jwt_decode(token: &str) -> Result<String, String> {
         return Err("not a JWT (expected header.payload.signature)".into());
     }
     let part = |p: &str| -> Result<String, String> {
-        let b = URL_SAFE_NO_PAD.decode(p.trim_end_matches('=')).map_err(|e| e.to_string())?;
+        let b = URL_SAFE_NO_PAD
+            .decode(p.trim_end_matches('='))
+            .map_err(|e| e.to_string())?;
         Ok(match serde_json::from_slice::<serde_json::Value>(&b) {
             Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_default(),
             Err(_) => String::from_utf8_lossy(&b).into_owned(),
         })
     };
-    Ok(format!("{}\n.\n{}\n.\n{}", part(parts[0])?, part(parts[1])?, parts.get(2).copied().unwrap_or("")))
+    Ok(format!(
+        "{}\n.\n{}\n.\n{}",
+        part(parts[0])?,
+        part(parts[1])?,
+        parts.get(2).copied().unwrap_or("")
+    ))
 }
 
 /// Build a JWT from header and payload JSON, signing with HS256/384/512 or `none`.
 pub fn jwt_encode(header: &str, payload: &str, secret: &str) -> Result<String, String> {
     use hmac::{Hmac, Mac};
     let h: serde_json::Value = serde_json::from_str(header).map_err(|e| format!("header: {e}"))?;
-    let p: serde_json::Value = serde_json::from_str(payload).map_err(|e| format!("payload: {e}"))?;
-    let alg = h.get("alg").and_then(|a| a.as_str()).unwrap_or("HS256").to_string();
+    let p: serde_json::Value =
+        serde_json::from_str(payload).map_err(|e| format!("payload: {e}"))?;
+    let alg = h
+        .get("alg")
+        .and_then(|a| a.as_str())
+        .unwrap_or("HS256")
+        .to_string();
     let signing = format!(
         "{}.{}",
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&h).map_err(|e| e.to_string())?),
@@ -276,21 +322,28 @@ pub fn jwt_encode(header: &str, payload: &str, secret: &str) -> Result<String, S
     let sig = match alg.to_ascii_uppercase().as_str() {
         "NONE" => Vec::new(),
         "HS256" => {
-            let mut m = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).map_err(|e| e.to_string())?;
+            let mut m = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes())
+                .map_err(|e| e.to_string())?;
             m.update(signing.as_bytes());
             m.finalize().into_bytes().to_vec()
         }
         "HS384" => {
-            let mut m = Hmac::<sha2::Sha384>::new_from_slice(secret.as_bytes()).map_err(|e| e.to_string())?;
+            let mut m = Hmac::<sha2::Sha384>::new_from_slice(secret.as_bytes())
+                .map_err(|e| e.to_string())?;
             m.update(signing.as_bytes());
             m.finalize().into_bytes().to_vec()
         }
         "HS512" => {
-            let mut m = Hmac::<sha2::Sha512>::new_from_slice(secret.as_bytes()).map_err(|e| e.to_string())?;
+            let mut m = Hmac::<sha2::Sha512>::new_from_slice(secret.as_bytes())
+                .map_err(|e| e.to_string())?;
             m.update(signing.as_bytes());
             m.finalize().into_bytes().to_vec()
         }
-        other => return Err(format!("signing with {other} is not supported (use HS256/384/512 or none)")),
+        other => {
+            return Err(format!(
+                "signing with {other} is not supported (use HS256/384/512 or none)"
+            ))
+        }
     };
     Ok(format!("{signing}.{}", URL_SAFE_NO_PAD.encode(sig)))
 }
@@ -303,7 +356,9 @@ pub fn jwt_crack(token: &str, words: &[&str]) -> Option<String> {
     words
         .iter()
         .find(|w| {
-            let Ok(mut m) = Hmac::<sha2::Sha256>::new_from_slice(w.as_bytes()) else { return false };
+            let Ok(mut m) = Hmac::<sha2::Sha256>::new_from_slice(w.as_bytes()) else {
+                return false;
+            };
             m.update(signing.as_bytes());
             m.verify_slice(&sig).is_ok()
         })
@@ -317,24 +372,43 @@ pub fn smart_decode(input: &[u8]) -> Vec<(Codec, Vec<u8>)> {
     for _ in 0..8 {
         let text = String::from_utf8_lossy(&cur).trim().to_string();
         let next = if text.split('.').count() == 3 && text.starts_with("eyJ") {
-            decode(Codec::Jwt, text.as_bytes()).ok().map(|o| (Codec::Jwt, o))
+            decode(Codec::Jwt, text.as_bytes())
+                .ok()
+                .map(|o| (Codec::Jwt, o))
         } else if text.contains('%') && corvid_core::http::url_decode(&text, false) != text {
-            Some((Codec::Url, corvid_core::http::url_decode(&text, false).into_bytes()))
+            Some((
+                Codec::Url,
+                corvid_core::http::url_decode(&text, false).into_bytes(),
+            ))
         } else if text.contains("\\u") && unicode_decode(&text) != text {
             Some((Codec::Unicode, unicode_decode(&text).into_bytes()))
         } else if text.contains('&') && text.contains(';') && html_decode(&text) != text {
             Some((Codec::Html, html_decode(&text).into_bytes()))
-        } else if text.len() >= 4 && text.len().is_multiple_of(2) && text.bytes().all(|c| c.is_ascii_hexdigit()) && !text.bytes().all(|c| c.is_ascii_digit()) {
-            decode(Codec::Hex, text.as_bytes()).ok().filter(|o| printable(o)).map(|o| (Codec::Hex, o))
-        } else if text.len() >= 4 && text.bytes().all(|c| c.is_ascii_alphanumeric() || b"+/=-_".contains(&c)) {
-            decode(Codec::Base64, text.as_bytes()).ok().filter(|o| printable(o) || o.starts_with(&[0x1f, 0x8b])).map(|o| {
-                if o.starts_with(&[0x1f, 0x8b]) {
-                    if let Some(out) = gunzip_limited(&o) {
-                        return (Codec::Gzip, out);
+        } else if text.len() >= 4
+            && text.len().is_multiple_of(2)
+            && text.bytes().all(|c| c.is_ascii_hexdigit())
+            && !text.bytes().all(|c| c.is_ascii_digit())
+        {
+            decode(Codec::Hex, text.as_bytes())
+                .ok()
+                .filter(|o| printable(o))
+                .map(|o| (Codec::Hex, o))
+        } else if text.len() >= 4
+            && text
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"+/=-_".contains(&c))
+        {
+            decode(Codec::Base64, text.as_bytes())
+                .ok()
+                .filter(|o| printable(o) || o.starts_with(&[0x1f, 0x8b]))
+                .map(|o| {
+                    if o.starts_with(&[0x1f, 0x8b]) {
+                        if let Some(out) = gunzip_limited(&o) {
+                            return (Codec::Gzip, out);
+                        }
                     }
-                }
-                (Codec::Base64, o)
-            })
+                    (Codec::Base64, o)
+                })
         } else {
             None
         };
@@ -351,7 +425,13 @@ pub fn smart_decode(input: &[u8]) -> Vec<(Codec, Vec<u8>)> {
 
 fn printable(b: &[u8]) -> bool {
     let s = String::from_utf8_lossy(b);
-    !s.is_empty() && s.chars().filter(|c| c.is_control() && !c.is_whitespace()).count() * 10 <= s.chars().count() && !s.contains('\u{fffd}')
+    !s.is_empty()
+        && s.chars()
+            .filter(|c| c.is_control() && !c.is_whitespace())
+            .count()
+            * 10
+            <= s.chars().count()
+        && !s.contains('\u{fffd}')
 }
 
 #[cfg(test)]
@@ -362,9 +442,15 @@ mod tests {
     fn multibyte_input_does_not_panic() {
         let ent = "&\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9};";
         assert_eq!(decode(Codec::Html, ent.as_bytes()).unwrap(), ent.as_bytes());
-        assert_eq!(decode(Codec::Html, b"&#233;&lt;").unwrap(), "\u{e9}<".as_bytes());
+        assert_eq!(
+            decode(Codec::Html, b"&#233;&lt;").unwrap(),
+            "\u{e9}<".as_bytes()
+        );
         let esc = "\\u000\u{e9}x";
-        assert_eq!(decode(Codec::Unicode, esc.as_bytes()).unwrap(), esc.as_bytes());
+        assert_eq!(
+            decode(Codec::Unicode, esc.as_bytes()).unwrap(),
+            esc.as_bytes()
+        );
         assert_eq!(decode(Codec::Unicode, b"\\u+041").unwrap(), b"\\u+041");
         assert_eq!(decode(Codec::Unicode, b"\\u0041").unwrap(), b"A");
         let _ = smart_decode(ent.as_bytes());
@@ -373,12 +459,24 @@ mod tests {
 
     #[test]
     fn roundtrips() {
-        for c in [Codec::Base64, Codec::Base64Url, Codec::Url, Codec::UrlAll, Codec::Html, Codec::Hex, Codec::Unicode, Codec::Gzip] {
+        for c in [
+            Codec::Base64,
+            Codec::Base64Url,
+            Codec::Url,
+            Codec::UrlAll,
+            Codec::Html,
+            Codec::Hex,
+            Codec::Unicode,
+            Codec::Gzip,
+        ] {
             let input = "h\u{e9}llo <a&b> \"q\" / ? =".as_bytes();
             let enc = encode(c, input).unwrap();
             assert_eq!(decode(c, &enc).unwrap(), input, "{c:?}");
         }
-        assert_eq!(encode(Codec::Md5, b"abc").unwrap(), b"900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(
+            encode(Codec::Md5, b"abc").unwrap(),
+            b"900150983cd24fb0d6963f7d28e17f72"
+        );
     }
 
     #[test]
@@ -386,7 +484,9 @@ mod tests {
         let t = jwt_encode(r#"{"alg":"HS256","typ":"JWT"}"#, r#"{"sub":"1"}"#, "secret").unwrap();
         assert!(jwt_decode(&t).unwrap().contains("\"sub\": \"1\""));
         assert_eq!(jwt_crack(&t, &["a", "secret"]).as_deref(), Some("secret"));
-        assert!(jwt_encode(r#"{"alg":"none"}"#, "{}", "").unwrap().ends_with('.'));
+        assert!(jwt_encode(r#"{"alg":"none"}"#, "{}", "")
+            .unwrap()
+            .ends_with('.'));
     }
 
     #[test]
@@ -394,6 +494,9 @@ mod tests {
         // base64 of URL-encoded "team" -> two peel steps.
         let layered = encode(Codec::Base64, b"%74%65%61%6d").unwrap();
         let steps = smart_decode(&layered);
-        assert_eq!(steps.last().map(|(_, o)| o.as_slice()), Some(b"team".as_slice()));
+        assert_eq!(
+            steps.last().map(|(_, o)| o.as_slice()),
+            Some(b"team".as_slice())
+        );
     }
 }

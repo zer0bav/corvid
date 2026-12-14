@@ -33,7 +33,9 @@ impl RuntimeQuery {
             version: st.version.clone(),
             platform: platform.into(),
             logs: Uri("/api/logs".into()),
-            certificate: Certificate { pem: st.proxy.ca.cert_pem().to_string() },
+            certificate: Certificate {
+                pem: st.proxy.ca.cert_pem().to_string(),
+            },
         }
     }
 }

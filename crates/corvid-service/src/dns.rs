@@ -38,7 +38,12 @@ impl DnsOverrideConfig {
             if host.is_empty() {
                 return Err(Error::Invalid("DNS override host is empty".into()));
             }
-            let ip: IpAddr = r.ip.trim().parse().map_err(|_| Error::Invalid(format!("DNS override for {host:?} has an invalid IP address: {:?}", r.ip)))?;
+            let ip: IpAddr = r.ip.trim().parse().map_err(|_| {
+                Error::Invalid(format!(
+                    "DNS override for {host:?} has an invalid IP address: {:?}",
+                    r.ip
+                ))
+            })?;
             out.push(corvid_proxy::DnsRule::new(host, ip));
         }
         Ok(out)
@@ -76,8 +81,16 @@ mod tests {
     fn compile_filters_and_validates() {
         let cfg = DnsOverrideConfig {
             rules: vec![
-                DnsOverrideRule { host: "a.test".into(), ip: "127.0.0.1".into(), enabled: true },
-                DnsOverrideRule { host: "b.test".into(), ip: "10.0.0.1".into(), enabled: false },
+                DnsOverrideRule {
+                    host: "a.test".into(),
+                    ip: "127.0.0.1".into(),
+                    enabled: true,
+                },
+                DnsOverrideRule {
+                    host: "b.test".into(),
+                    ip: "10.0.0.1".into(),
+                    enabled: false,
+                },
             ],
         };
         let out = cfg.compile().unwrap();
@@ -87,13 +100,25 @@ mod tests {
 
     #[test]
     fn compile_rejects_bad_ip() {
-        let cfg = DnsOverrideConfig { rules: vec![DnsOverrideRule { host: "a.test".into(), ip: "not-an-ip".into(), enabled: true }] };
+        let cfg = DnsOverrideConfig {
+            rules: vec![DnsOverrideRule {
+                host: "a.test".into(),
+                ip: "not-an-ip".into(),
+                enabled: true,
+            }],
+        };
         assert!(cfg.compile().is_err());
     }
 
     #[test]
     fn compile_rejects_empty_host() {
-        let cfg = DnsOverrideConfig { rules: vec![DnsOverrideRule { host: "   ".into(), ip: "127.0.0.1".into(), enabled: true }] };
+        let cfg = DnsOverrideConfig {
+            rules: vec![DnsOverrideRule {
+                host: "   ".into(),
+                ip: "127.0.0.1".into(),
+                enabled: true,
+            }],
+        };
         assert!(cfg.compile().is_err());
     }
 }

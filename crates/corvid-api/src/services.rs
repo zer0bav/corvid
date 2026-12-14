@@ -5,11 +5,17 @@
 //! Types mirror the upstream schema only in the fields the Tier-1 MCP documents
 //! select (see `spec/mcp-operations.graphql`); resolvers are backed by `corvid_service`.
 
-#![allow(clippy::too_many_arguments, clippy::enum_variant_names, clippy::wrong_self_convention)]
+#![allow(
+    clippy::too_many_arguments,
+    clippy::enum_variant_names,
+    clippy::wrong_self_convention
+)]
 
 use std::sync::Arc;
 
-use async_graphql::{Context, Enum, InputObject, Interface, Object, Result, SimpleObject, Union, ID};
+use async_graphql::{
+    Context, Enum, InputObject, Interface, Object, Result, SimpleObject, Union, ID,
+};
 use corvid_service::{model, Service};
 use corvid_store::Stored;
 
@@ -22,7 +28,8 @@ fn gid(id: i64) -> ID {
 }
 
 fn parse_id(id: &ID) -> Result<i64> {
-    id.0.parse().map_err(|_| async_graphql::Error::new(format!("invalid id {}", id.0)))
+    id.0.parse()
+        .map_err(|_| async_graphql::Error::new(format!("invalid id {}", id.0)))
 }
 
 fn cursor(id: i64) -> String {
@@ -104,7 +111,11 @@ pub struct UpdateScopePayload {
 }
 
 fn to_model_scope(name: String, allowlist: Vec<String>, denylist: Vec<String>) -> model::Scope {
-    model::Scope { name, allowlist, denylist }
+    model::Scope {
+        name,
+        allowlist,
+        denylist,
+    }
 }
 
 // ===========================================================================================
@@ -145,8 +156,12 @@ impl FilterPreset {
     }
     async fn clause(&self) -> QueryClause {
         match self.0.kind {
-            model::QueryKind::Httpql => QueryClause::Httpql(Httpql { code: self.0.clause.clone() }),
-            model::QueryKind::StreamQl => QueryClause::StreamQl(StreamQl { code: self.0.clause.clone() }),
+            model::QueryKind::Httpql => QueryClause::Httpql(Httpql {
+                code: self.0.clause.clone(),
+            }),
+            model::QueryKind::StreamQl => QueryClause::StreamQl(StreamQl {
+                code: self.0.clause.clone(),
+            }),
         }
     }
     async fn global(&self) -> bool {
@@ -375,7 +390,16 @@ impl Finding {
         Timestamp::from_stored(&self.0.created_at)
     }
     async fn request(&self) -> Result<Option<Request>> {
-        Ok(self.1.request(self.0.request_id).await.map_err(crate::state::db)?.map(|row| Request { row, project: self.1.clone(), held_raw: None }))
+        Ok(self
+            .1
+            .request(self.0.request_id)
+            .await
+            .map_err(crate::state::db)?
+            .map(|row| Request {
+                row,
+                project: self.1.clone(),
+                held_raw: None,
+            }))
     }
 }
 
@@ -393,10 +417,21 @@ pub struct FindingConnection {
 #[Object]
 impl FindingConnection {
     async fn edges(&self) -> Vec<FindingEdge> {
-        self.page.items.iter().map(|(c, r)| FindingEdge { node: Finding(r.clone(), self.project.clone()), cursor: c.clone() }).collect()
+        self.page
+            .items
+            .iter()
+            .map(|(c, r)| FindingEdge {
+                node: Finding(r.clone(), self.project.clone()),
+                cursor: c.clone(),
+            })
+            .collect()
     }
     async fn nodes(&self) -> Vec<Finding> {
-        self.page.items.iter().map(|(_, r)| Finding(r.clone(), self.project.clone())).collect()
+        self.page
+            .items
+            .iter()
+            .map(|(_, r)| Finding(r.clone(), self.project.clone()))
+            .collect()
     }
     async fn page_info(&self) -> PageInfo {
         PageInfo {
@@ -407,7 +442,10 @@ impl FindingConnection {
         }
     }
     async fn count(&self) -> Count {
-        Count { value: self.page.count.clamp(0, i32::MAX as i64) as i32, snapshot: crate::scalars::Snapshot(0) }
+        Count {
+            value: self.page.count.clamp(0, i32::MAX as i64) as i32,
+            snapshot: crate::scalars::Snapshot(0),
+        }
     }
 }
 
@@ -639,12 +677,26 @@ pub struct InterceptOptions {
 
 impl InterceptOptions {
     fn build(o: &model::InterceptOptions) -> Self {
-        let clause = |f: &Option<String>| f.clone().filter(|c| !c.trim().is_empty()).map(|code| QueryClause::Httpql(Httpql { code }));
+        let clause = |f: &Option<String>| {
+            f.clone()
+                .filter(|c| !c.trim().is_empty())
+                .map(|code| QueryClause::Httpql(Httpql { code }))
+        };
         InterceptOptions {
-            request: InterceptRequestOptions { enabled: o.request_enabled, filter: clause(&o.request_filter) },
-            response: InterceptResponseOptions { enabled: o.response_enabled, filter: clause(&o.response_filter) },
-            stream_ws: InterceptStreamWsOptions { enabled: o.ws_enabled },
-            scope: o.scope_id.map(|id| InterceptScopeOptions { scope_id: gid(id) }),
+            request: InterceptRequestOptions {
+                enabled: o.request_enabled,
+                filter: clause(&o.request_filter),
+            },
+            response: InterceptResponseOptions {
+                enabled: o.response_enabled,
+                filter: clause(&o.response_filter),
+            },
+            stream_ws: InterceptStreamWsOptions {
+                enabled: o.ws_enabled,
+            },
+            scope: o
+                .scope_id
+                .map(|id| InterceptScopeOptions { scope_id: gid(id) }),
         }
     }
 }
@@ -797,7 +849,16 @@ impl SitemapEntry {
     }
     async fn request(&self) -> Result<Option<Request>> {
         match self.entry.request_id {
-            Some(id) => Ok(self.project.request(id).await.map_err(crate::state::db)?.map(|row| Request { row, project: self.project.clone(), held_raw: None })),
+            Some(id) => Ok(self
+                .project
+                .request(id)
+                .await
+                .map_err(crate::state::db)?
+                .map(|row| Request {
+                    row,
+                    project: self.project.clone(),
+                    held_raw: None,
+                })),
             None => Ok(None),
         }
     }
@@ -831,7 +892,12 @@ pub struct ConnectionInfo {
 }
 
 fn conn_info(c: &model::Connection) -> ConnectionInfo {
-    ConnectionInfo { host: c.host.clone(), port: crate::scalars::Port(c.port as i64), is_tls: c.is_tls, sni: c.sni.clone() }
+    ConnectionInfo {
+        host: c.host.clone(),
+        port: crate::scalars::Port(c.port as i64),
+        is_tls: c.is_tls,
+        sni: c.sni.clone(),
+    }
 }
 
 #[derive(SimpleObject)]
@@ -904,11 +970,22 @@ impl ReplayEntryHttp {
         conn_info(c)
     }
     async fn settings(&self) -> ReplayEntryHttpSettings {
-        ReplayEntryHttpSettings { placeholders: Vec::new() }
+        ReplayEntryHttpSettings {
+            placeholders: Vec::new(),
+        }
     }
     async fn request(&self) -> Result<Option<Request>> {
         match self.entry.request_id {
-            Some(id) => Ok(self.project.request(id).await.map_err(crate::state::db)?.map(|row| Request { row, project: self.project.clone(), held_raw: None })),
+            Some(id) => Ok(self
+                .project
+                .request(id)
+                .await
+                .map_err(crate::state::db)?
+                .map(|row| Request {
+                    row,
+                    project: self.project.clone(),
+                    held_raw: None,
+                })),
             None => Ok(None),
         }
     }
@@ -916,7 +993,11 @@ impl ReplayEntryHttp {
 
 /// The ReplayEntry interface (only HTTP entries exist in Corvid so far).
 #[derive(Interface)]
-#[graphql(field(name = "id", ty = "ID"), field(name = "error", ty = "Option<String>"), field(name = "created_at", ty = "Timestamp"))]
+#[graphql(
+    field(name = "id", ty = "ID"),
+    field(name = "error", ty = "Option<String>"),
+    field(name = "created_at", ty = "Timestamp")
+)]
 pub enum ReplayEntry {
     Http(ReplayEntryHttp),
 }
@@ -960,8 +1041,14 @@ impl ReplaySessionHttp {
     }
     async fn collection(&self) -> Result<ReplaySessionCollection> {
         let cols = self.service.replay_collections().await.map_err(svc)?;
-        let c = cols.into_iter().find(|c| c.id == self.session.collection_id).ok_or_else(|| async_graphql::Error::new("collection not found"))?;
-        Ok(ReplaySessionCollection { collection: c, service: self.service.clone() })
+        let c = cols
+            .into_iter()
+            .find(|c| c.id == self.session.collection_id)
+            .ok_or_else(|| async_graphql::Error::new("collection not found"))?;
+        Ok(ReplaySessionCollection {
+            collection: c,
+            service: self.service.clone(),
+        })
     }
     async fn settings(&self) -> ReplaySessionHttpSettings {
         ReplaySessionHttpSettings {
@@ -971,17 +1058,35 @@ impl ReplaySessionHttp {
     }
     async fn entries(&self, #[graphql(default = 100)] first: i32) -> Result<ReplayEntryConnection> {
         let project = self.service.project().await.map_err(svc)?;
-        let mut entries = self.service.replay_entries(self.session.id).await.map_err(svc)?;
+        let mut entries = self
+            .service
+            .replay_entries(self.session.id)
+            .await
+            .map_err(svc)?;
         entries.truncate(first.max(0) as usize);
         let edges = entries
             .into_iter()
             .map(|entry| {
                 let c = cursor(entry.id);
-                ReplayEntryEdge { node: ReplayEntry::Http(ReplayEntryHttp { entry, project: project.clone() }), cursor: c }
+                ReplayEntryEdge {
+                    node: ReplayEntry::Http(ReplayEntryHttp {
+                        entry,
+                        project: project.clone(),
+                    }),
+                    cursor: c,
+                }
             })
             .collect::<Vec<_>>();
         let end = edges.last().map(|e| e.cursor.clone());
-        Ok(ReplayEntryConnection { edges, page_info: PageInfo { has_previous_page: false, has_next_page: false, start_cursor: None, end_cursor: end } })
+        Ok(ReplayEntryConnection {
+            edges,
+            page_info: PageInfo {
+                has_previous_page: false,
+                has_next_page: false,
+                start_cursor: None,
+                end_cursor: end,
+            },
+        })
     }
 }
 
@@ -993,7 +1098,10 @@ pub enum ReplaySession {
 }
 
 fn to_session(s: Stored<model::ReplaySession>, service: Arc<Service>) -> ReplaySession {
-    ReplaySession::Http(ReplaySessionHttp { session: s, service })
+    ReplaySession::Http(ReplaySessionHttp {
+        session: s,
+        service,
+    })
 }
 
 pub struct ReplaySessionCollection {
@@ -1011,7 +1119,11 @@ impl ReplaySessionCollection {
     }
     async fn sessions(&self) -> Result<Vec<ReplaySession>> {
         let sessions = self.service.replay_sessions().await.map_err(svc)?;
-        Ok(sessions.into_iter().filter(|s| s.collection_id == self.collection.id).map(|s| to_session(s, self.service.clone())).collect())
+        Ok(sessions
+            .into_iter()
+            .filter(|s| s.collection_id == self.collection.id)
+            .map(|s| to_session(s, self.service.clone()))
+            .collect())
     }
 }
 
@@ -1068,7 +1180,12 @@ pub struct ConnectionInfoInput {
 impl ConnectionInfoInput {
     fn to_model(self) -> model::Connection {
         // `Port` rejects out-of-range values when parsed, so this never falls back.
-        model::Connection { host: self.host, port: u16::try_from(self.port.0).unwrap_or_default(), is_tls: self.is_tls, sni: self.sni }
+        model::Connection {
+            host: self.host,
+            port: u16::try_from(self.port.0).unwrap_or_default(),
+            is_tls: self.is_tls,
+            sni: self.sni,
+        }
     }
 }
 

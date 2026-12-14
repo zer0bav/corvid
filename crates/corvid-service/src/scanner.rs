@@ -403,8 +403,14 @@ pub fn spawn(svc: &Arc<Service>) {
                     tracing::debug!(request_id, error = %e, "passive workflows failed");
                 }
             };
-            if futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(item)).await.is_err() {
-                tracing::error!(request_id, "passive scanner panicked on this request; skipping it");
+            if futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(item))
+                .await
+                .is_err()
+            {
+                tracing::error!(
+                    request_id,
+                    "passive scanner panicked on this request; skipping it"
+                );
             }
         }
     });
