@@ -54,13 +54,25 @@ impl LiveStreams {
 
 /// The sink handed to the proxy relay. `record` is called synchronously on the
 /// relay's hot path, so it only forwards to the drain task over a channel.
+/// The channel is bounded: when the store falls behind a flood of frames, further
+/// messages are relayed but not recorded (and counted), instead of queuing without limit.
 struct StreamSink {
-    tx: mpsc::UnboundedSender<(ws::Direction, ws::Message)>,
+    tx: mpsc::Sender<(ws::Direction, ws::Message)>,
+    stream_id: i64,
+    dropped: std::sync::atomic::AtomicU64,
 }
+
+/// Messages buffered between the relay and the store, per stream.
+const RECORD_QUEUE: usize = 4096;
 
 impl ws::Sink for StreamSink {
     fn record(&self, dir: ws::Direction, msg: ws::Message) {
-        let _ = self.tx.send((dir, msg));
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.tx.try_send((dir, msg)) {
+            let n = self.dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n.is_power_of_two() {
+                tracing::warn!(stream_id = self.stream_id, dropped = n, "websocket recording queue full; messages relayed but not recorded");
+            }
+        }
     }
 }
 
@@ -148,7 +160,7 @@ impl Service {
         self.ws_live.insert(&project, stream_id, inject_tx);
         self.emit(ServiceEvent::WsStreamsChanged);
 
-        let (tx, mut rx) = mpsc::unbounded_channel::<(ws::Direction, ws::Message)>();
+        let (tx, mut rx) = mpsc::channel::<(ws::Direction, ws::Message)>(RECORD_QUEUE);
         let weak: Weak<Service> = Arc::downgrade(self);
         let weak_icp = weak.clone();
         let drain_project = project.clone();
@@ -182,7 +194,7 @@ impl Service {
         });
 
         let interceptor = StreamInterceptor { svc: weak_icp, stream_id, target: target.clone(), path: parts.path.clone() };
-        Some(ws::Session { sink: Arc::new(StreamSink { tx }), inject: Some(inject_rx), interceptor: Some(Arc::new(interceptor)) })
+        Some(ws::Session { sink: Arc::new(StreamSink { tx, stream_id, dropped: Default::default() }), inject: Some(inject_rx), interceptor: Some(Arc::new(interceptor)) })
     }
 
     /// Is this stream's relay still running (so messages can be injected)?
@@ -213,5 +225,26 @@ impl Service {
         let direction = if to_server { ws::Direction::ClientToServer } else { ws::Direction::ServerToClient };
         tx.send(ws::Injection { direction, opcode: if text { 0x1 } else { 0x2 }, payload })
             .map_err(|_| Error::Invalid(format!("websocket stream {stream_id} is not open")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use corvid_proxy::ws::Sink;
+
+    #[test]
+    fn recording_queue_is_bounded() {
+        let (tx, mut rx) = mpsc::channel(RECORD_QUEUE);
+        let sink = StreamSink { tx, stream_id: 1, dropped: Default::default() };
+        for _ in 0..RECORD_QUEUE + 10 {
+            sink.record(ws::Direction::ClientToServer, ws::Message { opcode: 1, payload: b"x".to_vec(), edited: false });
+        }
+        assert_eq!(sink.dropped.load(std::sync::atomic::Ordering::Relaxed), 10);
+        let mut n = 0;
+        while rx.try_recv().is_ok() {
+            n += 1;
+        }
+        assert_eq!(n, RECORD_QUEUE);
     }
 }

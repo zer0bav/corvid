@@ -203,22 +203,74 @@ fn oob_id() -> String {
 async fn serve_dns(svc: Arc<Service>, sock: UdpSocket, cfg: OobConfig) {
     let ip = cfg.public_ip.trim().parse::<Ipv4Addr>().ok();
     let mut buf = vec![0u8; 512];
+    let mut limiter = RateLimit::new(DNS_PER_SEC);
     loop {
         let (n, peer) = match sock.recv_from(&mut buf).await {
             Ok(x) => x,
             Err(_) => continue,
         };
-        if n < 12 {
+        let req = &buf[..n];
+        if !is_standard_query(req) {
             continue;
         }
-        let req = &buf[..n];
+        if !limiter.allow(std::time::Instant::now()) {
+            continue;
+        }
         let Some((qname, qend)) = parse_qname(req) else { continue };
         let qtype = if qend + 2 <= req.len() { u16::from_be_bytes([req[qend], req[qend + 1]]) } else { 0 };
         let resp = build_dns_response(req, qend, qtype, ip);
         sock.send_to(&resp, peer).await.ok();
-        svc.record_oob("dns", &qname, &peer.to_string(), &format!("{} query", qtype_name(qtype)), String::new(), &cfg.domain).await;
+        if under_domain(&qname, &cfg.domain) {
+            svc.record_oob("dns", &qname, &peer.to_string(), &format!("{} query", qtype_name(qtype)), String::new(), &cfg.domain).await;
+        }
     }
 }
+
+/// A query (QR=0) with the standard opcode. Responses and other opcodes are dropped,
+/// so the listener never answers (or loops with) another resolver's replies.
+fn is_standard_query(req: &[u8]) -> bool {
+    req.len() >= 12 && req[2] & 0x80 == 0 && (req[2] >> 3) & 0x0f == 0
+}
+
+/// Whether `name` is the configured domain or below it. With no domain set, all
+/// names are recorded.
+fn under_domain(name: &str, domain: &str) -> bool {
+    let d = domain.trim_end_matches('.').trim_start_matches('.').to_ascii_lowercase();
+    if d.is_empty() {
+        return true;
+    }
+    let n = name.trim_end_matches('.').to_ascii_lowercase();
+    n == d || n.ends_with(&format!(".{d}"))
+}
+
+/// Fixed-window limit on DNS packets handled per second.
+struct RateLimit {
+    window: std::time::Instant,
+    count: u32,
+    per_sec: u32,
+}
+
+impl RateLimit {
+    fn new(per_sec: u32) -> Self {
+        RateLimit { window: std::time::Instant::now(), count: 0, per_sec }
+    }
+
+    fn allow(&mut self, now: std::time::Instant) -> bool {
+        if now.saturating_duration_since(self.window) >= std::time::Duration::from_secs(1) {
+            self.window = now;
+            self.count = 0;
+        }
+        self.count += 1;
+        self.count <= self.per_sec
+    }
+}
+
+/// DNS packets answered per second; the rest are dropped.
+const DNS_PER_SEC: u32 = 200;
+/// Concurrent OOB HTTP connections; more are closed at once.
+const HTTP_MAX_CONNS: usize = 256;
+/// Time a client has to send its request head.
+const HTTP_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Parse the question name of a DNS query (no compression, as in a question).
 /// Returns the dotted name and the offset of the following QTYPE.
@@ -290,14 +342,24 @@ fn qtype_name(t: u16) -> &'static str {
 // ---- HTTP listener ----
 
 async fn serve_http(svc: Arc<Service>, listener: TcpListener, cfg: OobConfig) {
+    let slots = Arc::new(tokio::sync::Semaphore::new(HTTP_MAX_CONNS));
     loop {
         let (tcp, peer) = match listener.accept().await {
             Ok(x) => x,
-            Err(_) => continue,
+            Err(e) => {
+                tracing::debug!(error = %e, "OOB HTTP accept failed");
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                continue;
+            }
+        };
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            drop(tcp); // too many open connections
+            continue;
         };
         let svc = svc.clone();
         let cfg = cfg.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             handle_http(&svc, tcp, peer, &cfg).await;
         });
     }
@@ -307,8 +369,10 @@ async fn handle_http(svc: &Arc<Service>, mut tcp: tokio::net::TcpStream, peer: S
     let mut buf: Vec<u8> = Vec::with_capacity(2048);
     let mut tmp = [0u8; 2048];
     // Read up to the end of the header block (bounded).
+    let deadline = tokio::time::Instant::now() + HTTP_READ_TIMEOUT;
     loop {
-        match tcp.read(&mut tmp).await {
+        let Ok(read) = tokio::time::timeout_at(deadline, tcp.read(&mut tmp)).await else { return };
+        match read {
             Ok(0) => break,
             Ok(n) => {
                 buf.extend_from_slice(&tmp[..n]);
@@ -361,6 +425,28 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dns_filters_and_rate_limit() {
+        let mut q = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        assert!(is_standard_query(&q));
+        q[2] = 0x81; // QR=1: a response
+        assert!(!is_standard_query(&q));
+        q[2] = 0x28; // opcode 5 (update)
+        assert!(!is_standard_query(&q));
+        assert!(!is_standard_query(&[0; 5]));
+
+        assert!(under_domain("abc.oob.example.com.", "oob.example.com"));
+        assert!(under_domain("OOB.example.com", ".oob.example.com."));
+        assert!(!under_domain("evil-oob.example.com", "oob.example.com"));
+        assert!(under_domain("anything", ""));
+
+        let mut rl = RateLimit::new(3);
+        let t = std::time::Instant::now();
+        assert!((0..3).all(|_| rl.allow(t)));
+        assert!(!rl.allow(t));
+        assert!(rl.allow(t + std::time::Duration::from_secs(1)));
+    }
 
     #[test]
     fn correlation_extracts_id() {
