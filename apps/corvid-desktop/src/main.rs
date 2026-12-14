@@ -74,6 +74,7 @@ fn main() {
             KeyBinding::new("ctrl-shift-d", app::SendSelectedToDecoder, Some("corvid")),
             KeyBinding::new("ctrl-shift-x", app::CopySelectedCurl, Some("corvid")),
             KeyBinding::new("ctrl-space", pages::replay::ReplaySend, Some("Replay")),
+            KeyBinding::new("ctrl-enter", pages::replay::ReplaySend, Some("Replay")),
             // Outside text inputs only, so typing "/" or arrows still edits text.
             KeyBinding::new("/", app::FocusSearch, Some("corvid && !Input")),
             KeyBinding::new("escape", app::Dismiss, Some("corvid && !Input")),
