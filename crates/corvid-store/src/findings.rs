@@ -16,7 +16,14 @@ pub struct FindingRow {
     pub path: String,
     pub hidden: bool,
     pub created_at: String,
+    pub severity: Option<String>,
+    pub status: String,
 }
+
+/// Allowed finding severities.
+pub const SEVERITIES: [&str; 5] = ["info", "low", "medium", "high", "critical"];
+/// Allowed finding statuses.
+pub const STATUSES: [&str; 4] = ["open", "confirmed", "false_positive", "fixed"];
 
 #[derive(Debug, Clone, Default)]
 pub struct NewFinding {
@@ -58,6 +65,7 @@ pub struct FindingArgs {
     pub after: Option<String>,
     pub before: Option<String>,
     pub reporter: Option<String>,
+    pub severity: Option<String>,
     pub order: FindingOrder,
     pub descending: bool,
     pub offset: Option<i64>,
@@ -75,17 +83,24 @@ fn map(row: &sqlx::sqlite::SqliteRow) -> Result<FindingRow> {
         path: row.try_get("path")?,
         hidden: row.try_get("hidden")?,
         created_at: row.try_get("created_at")?,
+        severity: row.try_get("severity")?,
+        status: row.try_get("status")?,
     })
 }
 
-const COLS: &str = "id, request_id, title, description, reporter, dedupe_key, host, path, hidden, created_at";
+const COLS: &str = "id, request_id, title, description, reporter, dedupe_key, host, path, hidden, created_at, severity, status";
 
 impl Project {
     /// Insert a finding. With a dedupe key that already exists, returns `Ok(None)`.
     pub async fn insert_finding(&self, f: &NewFinding) -> Result<Option<FindingRow>> {
+        self.insert_finding_with_severity(f, None).await
+    }
+
+    /// Like [`insert_finding`](Self::insert_finding), also setting the triage severity.
+    pub async fn insert_finding_with_severity(&self, f: &NewFinding, severity: Option<&str>) -> Result<Option<FindingRow>> {
         let req = self.request(f.request_id).await?.ok_or(Error::NotFound)?;
         let res = sqlx::query(
-            "INSERT INTO findings (request_id, title, description, reporter, dedupe_key, host, path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO findings (request_id, title, description, reporter, dedupe_key, host, path, created_at, severity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(f.request_id)
         .bind(&f.title)
@@ -95,6 +110,7 @@ impl Project {
         .bind(&req.host)
         .bind(&req.path)
         .bind(now())
+        .bind(severity)
         .execute(&self.pool)
         .await;
         match res {
@@ -114,6 +130,23 @@ impl Project {
             .bind(title)
             .bind(description)
             .bind(hidden)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        self.finding(id).await
+    }
+
+    /// Set severity and/or status (both validated against the allowed values).
+    pub async fn set_finding_triage(&self, id: i64, severity: Option<&str>, status: Option<&str>) -> Result<Option<FindingRow>> {
+        if severity.is_some_and(|s| !SEVERITIES.contains(&s)) {
+            return Err(Error::Conflict(format!("severity must be one of {}", SEVERITIES.join(", "))));
+        }
+        if status.is_some_and(|s| !STATUSES.contains(&s)) {
+            return Err(Error::Conflict(format!("status must be one of {}", STATUSES.join(", "))));
+        }
+        sqlx::query("UPDATE findings SET severity = COALESCE(?, severity), status = COALESCE(?, status) WHERE id = ?")
+            .bind(severity)
+            .bind(status)
             .bind(id)
             .execute(&self.pool)
             .await?;
@@ -156,11 +189,14 @@ impl Project {
 
     pub async fn findings(&self, a: &FindingArgs) -> Result<Page<FindingRow>> {
         // Always two placeholders, so the bind list lines up whether or not a reporter is given.
-        let where_sql = "(? IS NULL OR reporter = ?)";
+        let where_sql = "(? IS NULL OR reporter = ?) AND (? IS NULL OR severity = ?)";
         let rep = a.reporter.clone();
+        let sev = a.severity.clone();
         let count: i64 = sqlx::query_scalar(AssertSqlSafe(format!("SELECT COUNT(*) FROM findings WHERE {where_sql}")))
             .bind(rep.clone())
             .bind(rep.clone())
+            .bind(sev.clone())
+            .bind(sev.clone())
             .fetch_one(&self.pool)
             .await?;
         let col = a.order.column();
@@ -182,6 +218,8 @@ impl Project {
         let rows = sqlx::query(AssertSqlSafe(format!("SELECT {COLS} FROM findings WHERE {where_sql} ORDER BY {col} {dir}, id {dir} LIMIT ? OFFSET ?")))
             .bind(rep.clone())
             .bind(rep)
+            .bind(sev.clone())
+            .bind(sev)
             .bind(limit.clamp(0, 5000))
             .bind(start)
             .fetch_all(&self.pool)

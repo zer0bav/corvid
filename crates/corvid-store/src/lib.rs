@@ -7,6 +7,7 @@
 //! ```
 
 mod ai;
+mod bundle;
 mod cursor;
 mod docs;
 mod files;
