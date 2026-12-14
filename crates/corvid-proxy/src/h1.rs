@@ -296,7 +296,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
         let mut hdrs = [httparse::EMPTY_HEADER; MAX_HEADERS];
         let mut req = httparse::Request::new(&mut hdrs);
         let status = req.parse(&self.buf[..head_len]).map_err(|e| Error::Http(e.to_string()))?;
-        debug_assert!(status.is_complete());
+        if !status.is_complete() {
+            return Err(Error::Http("incomplete request head".into()));
+        }
         let method = req.method.unwrap_or_default().to_string();
         let target = req.path.unwrap_or_default().to_string();
         let version = req.version.unwrap_or(1);

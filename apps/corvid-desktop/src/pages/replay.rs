@@ -647,7 +647,7 @@ impl ReplayPage {
 
     fn sessions_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         // Every collection (even empty ones), then sessions whose collection is gone.
-        let mut groups: Vec<(Option<i64>, String, Vec<&Stored<ReplaySession>>)> = self.collections.iter().map(|(id, n)| (Some(*id), n.clone(), Vec::new())).collect();
+        let mut groups: Vec<SessionGroup<'_>> = self.collections.iter().map(|(id, n)| (Some(*id), n.clone(), Vec::new())).collect();
         for s in &self.sessions {
             if let Some(i) = groups.iter().position(|g| g.0 == Some(s.collection_id)) {
                 groups[i].2.push(s);
@@ -1109,3 +1109,6 @@ fn unified_diff(from: &str, to: &str, a: &str, b: &str) -> (String, usize, usize
     }
     (out, added, removed)
 }
+
+/// A collection id (None = orphaned sessions), its name, and its sessions.
+type SessionGroup<'a> = (Option<i64>, String, Vec<&'a Stored<ReplaySession>>);

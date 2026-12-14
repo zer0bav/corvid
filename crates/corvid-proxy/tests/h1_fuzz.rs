@@ -85,10 +85,8 @@ fn mutate(rng: &mut Rng, base: &[u8]) -> Vec<u8> {
     v
 }
 
-/// Panic messages of known, already reported parser defects. `read_request` has a
-/// `debug_assert!(status.is_complete())` that fires in debug builds on some malformed
-/// heads (release builds carry on). Remove this allowance once it returns an error.
-const KNOWN_PANICS: &[&str] = &["status.is_complete()"];
+/// Panic messages of known, already reported parser defects (none at the moment).
+const KNOWN_PANICS: &[&str] = &[];
 
 fn check(res: Result<(), tokio::task::JoinError>, what: &str, input: &[u8]) {
     let Err(e) = res else { return };
