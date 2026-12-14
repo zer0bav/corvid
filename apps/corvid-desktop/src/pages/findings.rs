@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::{h_flex, v_flex, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -40,6 +40,21 @@ pub struct FindingsPage {
 }
 
 impl FindingsPage {
+    pub fn search_input(&self) -> Entity<InputState> {
+        self.search.clone()
+    }
+
+    /// ↑/↓ through the visible findings.
+    pub fn select_step(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.visible();
+        let ids: Vec<i64> = rows.iter().map(|r| r.id).collect();
+        if let Some(id) = ui::step_id(&ids, self.selected, delta) {
+            if let Some(row) = rows.iter().find(|r| r.id == id) {
+                self.show(row, window, cx);
+            }
+        }
+    }
+
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let req_view = cx.new(|cx| EditorState::new(window, cx).line_number(true).soft_wrap(true).searchable(true));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search title, host or path"));
@@ -134,10 +149,15 @@ impl FindingsPage {
         let svc = self.backend.service();
         let fut = self.backend.call(async move { svc.delete_findings(Some(&[id]), None).await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
-            let _ = fut.await;
+            let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
-                if this.selected == Some(id) {
-                    this.selected = None;
+                match r {
+                    Ok(_) => {
+                        if this.selected == Some(id) {
+                            this.selected = None;
+                        }
+                    }
+                    Err(e) => this.error = Some(format!("Could not delete the finding: {e}").into()),
                 }
                 this.reload(cx);
             });
@@ -183,6 +203,7 @@ impl FindingsPage {
         let active = self.selected == Some(id);
         let hue = ui::hue_for(&row.reporter);
         let rowc = row.clone();
+        let request_id = row.request_id;
         h_flex()
             .id(("finding", id as usize))
             .pr_3()
@@ -191,8 +212,8 @@ impl FindingsPage {
             .cursor_pointer()
             .border_b_1()
             .border_color(c(theme::LINE_SOFT))
-            .when(active, |e| e.bg(ca(theme::ACCENT, 0.08)))
-            .hover(|s| s.bg(c(theme::BG_2)))
+            .when(active, |e| e.bg(theme::selection()))
+            .when(!active, |e| e.hover(|s| s.bg(c(theme::BG_2))))
             .on_click(cx.listener(move |this, _, window, cx| this.show(&rowc, window, cx)))
             .child(div().w(px(3.)).h(px(48.)).bg(if active { c(theme::ACCENT) } else { c(hue) }))
             .child(ui::icon(IconName::Flag, 14., hue))
@@ -219,6 +240,7 @@ impl FindingsPage {
                     .child(ui::tag(row.reporter.clone(), c(hue)))
                     .child(ui::caption(ui::time_ago(&row.created_at))),
             )
+            .context_menu(move |menu, _, _| ui::request_menu(menu, request_id))
     }
 
     fn detail(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -299,7 +321,10 @@ impl FindingsPage {
                                     .label("Delete")
                                     .small()
                                     .ghost()
-                                    .on_click(cx.listener(move |this, _, _, cx| this.delete(id, cx))),
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let title = this.current().map(|r| r.title.clone()).unwrap_or_default();
+                                        ui::confirm(window, cx, "Delete finding?", format!("\"{title}\" will be removed from this project. The request itself stays in History."), "Delete finding", move |this, _, cx| this.delete(id, cx));
+                                    })),
                             ),
                     ),
             )
@@ -348,16 +373,14 @@ impl Render for FindingsPage {
             .size_full()
             .child(
                 ui::toolbar()
-                    .child(div().w(px(260.)).child(Input::new(&self.search).small().prefix(ui::icon(IconName::Search, 13., theme::FG_DIM)).cleanable(true)))
+                    .child(div().w(px(260.)).child(Input::new(&self.search).small().prefix(ui::icon(IconName::Search, 12., theme::FG_FAINT)).cleanable(true)))
                     .child(h_flex().gap_1().flex_1().min_w_0().overflow_hidden().children(chips))
                     .child(ui::tag(format!("{} shown", rows.len()), c(theme::FG_DIM))),
             )
             .child(ui::error_banner(&self.error))
             .child(
                 div().flex_1().min_h_0().child(
-                    h_resizable("findings-split")
-                        .child(resizable_panel().size(px(440.)).child(div().id("flist").size_full().overflow_y_scroll().border_r_1().border_color(c(theme::LINE)).child(list)))
-                        .child(resizable_panel().child(self.detail(cx))),
+                    ui::page_split("findings", 440., true, div().id("flist").size_full().overflow_y_scroll().child(list), self.detail(cx), cx),
                 ),
             )
     }

@@ -177,7 +177,7 @@ impl OobPage {
             .gap_3()
             .items_center()
             .border_b_1()
-            .border_color(c(theme::LINE))
+            .border_color(c(theme::LINE_SOFT))
             .child(ui::tag(label, c(color)))
             .child(div().min_w(px(280.)).font_weight(FontWeight::MEDIUM).child(i.hostname.clone()))
             .child(div().flex_1().min_w_0().text_color(c(theme::FG_DIM)).child(i.detail.clone()))
@@ -267,15 +267,17 @@ impl Render for OobPage {
                                 ),
                         )
                     })
-                    .when_some(self.error.clone(), |d, e| d.child(div().text_color(c(theme::ERR)).child(e))),
             )
+            .child(ui::error_banner(&self.error))
             .child(ui::section_with(
                 format!("Interactions ({count})"),
                 h_flex()
                     .gap_1()
                     .child(Button::new("oob-refresh").ghost().xsmall().icon(IconName::RefreshCw).label("Refresh").on_click(cx.listener(|this, _, _, cx| this.reload_interactions(cx))))
                     .when(count > 0, |d| {
-                        d.child(Button::new("oob-clear").ghost().xsmall().icon(IconName::Trash).label("Clear").on_click(cx.listener(|this, _, _, cx| this.clear(cx))))
+                        d.child(Button::new("oob-clear").ghost().xsmall().icon(IconName::Trash).label("Clear").on_click(cx.listener(|_, _, window, cx| {
+                            ui::confirm(window, cx, "Clear interactions?", "Every captured DNS and HTTP callback will be removed from the list.", "Clear", |this, _, cx| this.clear(cx));
+                        })))
                     }),
             ))
             .when(count == 0, |d| {

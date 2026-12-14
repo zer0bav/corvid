@@ -103,14 +103,12 @@ impl SequencerPage {
 
 impl Render for SequencerPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .size_full()
-            .child(
+        ui::page_split(
+            "sequencer",
+            360.,
+            true,
                 v_flex()
-                    .w(px(360.))
-                    .h_full()
-                    .border_r_1()
-                    .border_color(c(theme::LINE))
+                    .size_full()
                     .child(
                         ui::toolbar()
                             .child(ui::icon(IconName::Activity, 14., theme::ACCENT))
@@ -119,9 +117,7 @@ impl Render for SequencerPage {
                             .child(Button::new("analyze").icon(IconName::Play).label("Analyze").small().primary().on_click(cx.listener(|this, _, _, cx| this.analyze(cx)))),
                     )
                     .child(v_flex().flex_1().min_h_0().child(ui::editor(&self.tokens, false))),
-            )
-            .child(
-                div().flex_1().min_w_0().h_full().child(match &self.report {
+                div().size_full().child(match &self.report {
                     Some(r) => self.report_view(r),
                     None => v_flex()
                         .size_full()
@@ -130,6 +126,7 @@ impl Render for SequencerPage {
                         .child(ui::empty_state(IconName::Activity, "No analysis yet", "Paste a sample of tokens, one per line (20+ works best), then press Analyze. Entropy is estimated per character position."))
                         .into_any_element(),
                 }),
-            )
+            cx,
+        )
     }
 }

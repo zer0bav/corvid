@@ -1,4 +1,5 @@
-//! Settings: CA certificate export, instance information, and upstream proxies.
+//! Settings: CA certificate export, listeners, upstream proxies, DNS,
+//! storage, appearance and instance information.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
@@ -11,18 +12,20 @@ use corvid_store::{NewUpstreamProxy, UpstreamProxyRow};
 
 use crate::app::recv;
 use crate::backend::BackendHandle;
-use crate::theme::{self, c, ca};
+use crate::theme::{self, c};
 use gpui_kit::assets::IconName;
 use crate::ui;
+use crate::ui_state;
 
 /// The settings categories, in the order of the left-hand list.
-const TABS: [(&str, IconName, &str); 7] = [
+const TABS: [(&str, IconName, &str); 8] = [
     ("CA certificate", IconName::ShieldCheck, "Trust the proxy for HTTPS"),
     ("Proxy listener", IconName::Radio, "Where the proxy and API listen"),
     ("Upstream proxy", IconName::Waypoints, "Chain through HTTP or SOCKS5"),
     ("Invisible proxy", IconName::EyeOff, "Transparent interception"),
     ("DNS overrides", IconName::Globe, "Pin hosts to addresses"),
     ("Storage", IconName::Database, "Data directory and projects"),
+    ("Appearance", IconName::Palette, "Theme and accent colour"),
     ("About", IconName::Info, "Version and keyboard shortcuts"),
 ];
 
@@ -67,7 +70,11 @@ impl SettingsPage {
         let dns_ip = cx.new(|cx| InputState::new(window, cx).placeholder("IP, e.g. 203.0.113.10"));
         let mut this = SettingsPage {
             // Dev hook: CORVID_SETTINGS_TAB=<index> opens a category directly.
-            tab: std::env::var("CORVID_SETTINGS_TAB").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
+            // Accepts an index or a category title ("appearance").
+            tab: std::env::var("CORVID_SETTINGS_TAB")
+                .ok()
+                .and_then(|s| s.parse().ok().or_else(|| TABS.iter().position(|(t, _, _)| t.eq_ignore_ascii_case(s.trim()))))
+                .unwrap_or(0),
             backend,
             status: None,
             proxies: Vec::new(),
@@ -319,10 +326,62 @@ impl SettingsPage {
         let svc = self.backend.service();
         let fut = self.backend.call(async move { svc.delete_upstream_proxy(id).await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
-            let _ = fut.await;
-            let _ = this.update(cx, |this, cx| this.reload(cx));
+            let r = fut.await.and_then(|r| r);
+            let _ = this.update(cx, |this, cx| {
+                this.p_error = r.err().map(|e| format!("Could not remove the proxy: {e}").into());
+                this.reload(cx);
+            });
         })
         .detach();
+    }
+
+    /// Switch palette and/or accent and remember the choice.
+    fn set_appearance(&mut self, mode: theme::Mode, accent: theme::Accent, cx: &mut Context<Self>) {
+        theme::set(mode, accent, cx);
+        ui_state::update(cx, |s| {
+            s.mode = mode;
+            s.accent = accent;
+        });
+        cx.notify();
+    }
+
+    fn appearance(&self, cx: &mut Context<Self>) -> Div {
+        let mode = theme::mode();
+        let accent = theme::accent();
+        let mode_button = |m: theme::Mode, label: &'static str, name: IconName| {
+            let on = mode == m;
+            Button::new(label)
+                .icon(name)
+                .label(label)
+                .small()
+                .when(on, |b| b.primary())
+                .when(!on, |b| b.ghost())
+                .on_click(cx.listener(move |this, _, _, cx| this.set_appearance(m, theme::accent(), cx)))
+        };
+        let swatches = theme::Accent::ALL.iter().map(|&a| {
+            let on = a == accent;
+            h_flex()
+                .id(SharedString::from(format!("accent-{}", a.label())))
+                .h(px(30.))
+                .px_2()
+                .gap_2()
+                .items_center()
+                .cursor_pointer()
+                .border_1()
+                .border_color(if on { c(theme::FG_DIM) } else { c(theme::LINE) })
+                .when(on, |e| e.bg(c(theme::BG_2)))
+                .hover(|e| e.bg(c(theme::BG_2)))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_appearance(theme::mode(), a, cx)))
+                .child(div().size(px(14.)).bg(gpui_kit::rgb(a.value(mode))))
+                .child(div().text_sm().text_color(c(if on { theme::FG } else { theme::FG_DIM })).child(a.label()))
+        });
+        section("Appearance")
+            .child(div().text_color(c(theme::FG_DIM)).child("Dark is the default. The choice is saved with the window layout and applies at once."))
+            .child(ui::caption("THEME"))
+            .child(h_flex().gap_2().child(mode_button(theme::Mode::Dark, "Dark", IconName::Moon)).child(mode_button(theme::Mode::Light, "Light", IconName::Sun)))
+            .child(ui::caption("ACCENT"))
+            .child(h_flex().gap_2().flex_wrap().children(swatches))
+            .child(ui::caption("Tip: the command palette (Ctrl K) has \"Switch to light/dark theme\"."))
     }
 
     fn kind_button(&self, kind: &'static str, label: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
@@ -359,7 +418,9 @@ impl SettingsPage {
                         .ghost()
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle_proxy(id, !enabled, cx))),
                 )
-                .child(Button::new(("rm", id as usize)).icon(IconName::Trash).label("Remove").small().ghost().on_click(cx.listener(move |this, _, _, cx| this.remove_proxy(id, cx))))
+                .child(Button::new(("rm", id as usize)).icon(IconName::Trash).label("Remove").small().ghost().on_click(cx.listener(move |_, _, window, cx| {
+                    ui::confirm(window, cx, "Remove upstream proxy?", "Outbound traffic will stop going through this proxy.", "Remove", move |this, _, cx| this.remove_proxy(id, cx));
+                })))
         });
         v_flex().gap_1().children(rows)
     }
@@ -383,7 +444,9 @@ impl SettingsPage {
                         .ghost()
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle_dns_rule(idx, cx))),
                 )
-                .child(Button::new(("dns-rm", idx)).icon(IconName::Trash).label("Remove").small().ghost().on_click(cx.listener(move |this, _, _, cx| this.remove_dns_rule(idx, cx))))
+                .child(Button::new(("dns-rm", idx)).icon(IconName::Trash).label("Remove").small().ghost().on_click(cx.listener(move |_, _, window, cx| {
+                    ui::confirm(window, cx, "Remove DNS override?", "The host will resolve normally again.", "Remove", move |this, _, cx| this.remove_dns_rule(idx, cx));
+                })))
         });
         v_flex().gap_1().children(rows)
     }
@@ -538,6 +601,7 @@ impl Render for SettingsPage {
                             .child(Button::new("copy-data").icon(IconName::Copy).ghost().xsmall().tooltip("Copy path").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(data.clone())))),
                     )
                     .into_any_element(),
+                self.appearance(cx).into_any_element(),
                 section("About")
                     .child(
                         h_flex()
@@ -588,8 +652,8 @@ impl Render for SettingsPage {
                             .cursor_pointer()
                             .border_l_2()
                             .border_color(if active { c(theme::ACCENT) } else { gpui_kit::transparent_black() })
-                            .when(active, |e| e.bg(ca(theme::ACCENT, 0.10)))
-                            .hover(|e| e.bg(c(theme::BG_2)))
+                            .when(active, |e| e.bg(theme::selection()))
+                            .when(!active, |e| e.hover(|e| e.bg(c(theme::BG_2))))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.tab = i;
                                 cx.notify();
@@ -598,7 +662,7 @@ impl Render for SettingsPage {
                             .child(
                                 v_flex()
                                     .min_w_0()
-                                    .child(div().text_sm().text_color(c(if active { theme::FG } else { theme::FG_DIM })).child(*title))
+                                    .child(div().text_sm().text_color(c(if active { theme::FG } else { theme::FG_SOFT })).child(*title))
                                     .child(div().text_xs().text_color(c(theme::FG_FAINT)).overflow_hidden().text_ellipsis().whitespace_nowrap().child(*hint)),
                             )
                     })),

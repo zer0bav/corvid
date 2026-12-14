@@ -390,7 +390,10 @@ impl ReplayPage {
                                 .ghost()
                                 .xsmall()
                                 .tooltip("Delete session")
-                                .on_click(cx.listener(move |this, _, _, cx| this.delete(id, cx))),
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let name = this.sessions.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+                                    ui::confirm(window, cx, "Delete Replay session?", format!("\"{name}\" and all its attempts will be removed."), "Delete session", move |this, _, cx| this.delete(id, cx));
+                                })),
                         )
                 }))
         }))
@@ -416,6 +419,7 @@ impl ReplayPage {
                 Button::new("prev")
                     .icon(IconName::ChevronLeft)
                     .ghost()
+                    .tooltip("Previous attempt")
                     .xsmall()
                     .disabled(pos.is_none_or(|p| p == 0))
                     .on_click(cx.listener(|this, _, _, cx| this.step_attempt(-1, cx))),
@@ -424,6 +428,7 @@ impl ReplayPage {
                 Button::new("next")
                     .icon(IconName::ChevronRight)
                     .ghost()
+                    .tooltip("Next attempt")
                     .xsmall()
                     .disabled(pos.is_none_or(|p| p + 1 >= total))
                     .on_click(cx.listener(|this, _, _, cx| this.step_attempt(1, cx))),
@@ -551,25 +556,19 @@ impl ReplayPage {
 impl Render for ReplayPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.apply_load(window, cx);
-        h_flex()
+        let side = v_flex()
+            .size_full()
+            .child(
+                ui::toolbar()
+                    .child(ui::caption(format!("{} sessions", self.sessions.len())))
+                    .child(div().flex_1())
+                    .child(Button::new("new").icon(IconName::Plus).label("New").small().tooltip("New Replay session").on_click(cx.listener(|this, _, _, cx| this.new_session(cx)))),
+            )
+            .child(div().id("rlist").flex_1().min_h_0().overflow_y_scroll().child(self.sessions_list(cx)));
+        div()
             .key_context("Replay")
             .on_action(cx.listener(|this, _: &ReplaySend, _, cx| this.send(cx)))
             .size_full()
-            .child(
-                v_flex()
-                    .w(px(240.))
-                    .h_full()
-                    .bg(c(theme::BG_1))
-                    .border_r_1()
-                    .border_color(c(theme::LINE))
-                    .child(
-                        ui::toolbar()
-                            .child(ui::caption(format!("{} sessions", self.sessions.len())))
-                            .child(div().flex_1())
-                            .child(Button::new("new").icon(IconName::Plus).label("New").small().on_click(cx.listener(|this, _, _, cx| this.new_session(cx)))),
-                    )
-                    .child(div().id("rlist").flex_1().min_h_0().overflow_y_scroll().child(self.sessions_list(cx))),
-            )
-            .child(div().flex_1().min_w_0().h_full().child(self.workbench(cx)))
+            .child(ui::page_split("replay", 240., true, side, self.workbench(cx), cx))
     }
 }

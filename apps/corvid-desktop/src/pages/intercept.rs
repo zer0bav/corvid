@@ -40,6 +40,11 @@ enum Toggle {
 }
 
 impl InterceptPage {
+    /// The hold-filter box, for `/`.
+    pub fn search_input(&self) -> Entity<InputState> {
+        self.filter.clone()
+    }
+
     /// The selected held request as raw bytes (the editor text when edited) plus its
     /// connection. `None` for responses, WebSocket messages or no selection.
     pub fn selected_raw(&self, cx: &App) -> Option<(Vec<u8>, corvid_service::Connection)> {
@@ -394,44 +399,35 @@ impl Render for InterceptPage {
                     .child(div().flex_1())
                     .child(ui::tag(format!("{n} held"), c(if n > 0 { theme::ACCENT } else { theme::FG_DIM })))
                     .child(Button::new("fwd-all").icon(IconName::ChevronsRight).label("Forward all").small().ghost().disabled(n == 0).on_click(cx.listener(|this, _, _, cx| this.forward_all(cx))))
-                    .child(Button::new("drop-all").icon(IconName::Ban).label("Drop all").small().ghost().disabled(n == 0).on_click(cx.listener(|this, _, _, cx| this.drop_all(cx)))),
+                    .child(Button::new("drop-all").icon(IconName::Ban).label("Drop all").small().ghost().disabled(n == 0).on_click(cx.listener(move |_, _, window, cx| {
+                        ui::confirm(window, cx, "Drop all held messages?", format!("{n} held message(s) will be dropped and never reach the server or the client."), "Drop all", |this, _, cx| this.drop_all(cx));
+                    }))),
             )
             .child(
-                h_flex()
-                    .h(px(38.))
-                    .px_3()
-                    .gap_2()
-                    .items_center()
-                    .bg(c(theme::BG_1))
-                    .border_b_1()
-                    .border_color(c(theme::LINE))
-                    .child(ui::icon(IconName::ListFilter, 13., theme::FG_DIM))
-                    .child(div().flex_1().child(Input::new(&self.filter).small().cleanable(true)))
+                ui::toolbar()
+                    .child(div().flex_1().child(Input::new(&self.filter).small().prefix(ui::icon(IconName::ListFilter, 12., theme::FG_FAINT)).cleanable(true)))
                     .when_some(self.flash.clone(), |el, f| el.child(div().text_xs().text_color(c(theme::OK)).child(f))),
             )
             .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        v_flex()
-                            .w(px(320.))
-                            .h_full()
-                            .bg(c(theme::BG_1))
-                            .border_r_1()
-                            .border_color(c(theme::LINE))
-                            .child(ui::section_with("Queue", ui::caption(if n == 0 { "empty".to_string() } else { format!("{n} waiting") })))
-                            .child(
-                                div()
-                                    .id("qlist")
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_y_scroll()
-                                    .when(n == 0, |el| el.child(div().p_4().child(ui::caption("Nothing held right now."))))
-                                    .child(self.queue_list(cx)),
-                            ),
-                    )
-                    .child(div().flex_1().min_w_0().h_full().child(self.panel(cx))),
+                div().flex_1().min_h_0().child(ui::page_split(
+                    "intercept",
+                    320.,
+                    true,
+                    v_flex()
+                        .size_full()
+                        .child(ui::section_with("Queue", ui::caption(if n == 0 { "empty".to_string() } else { format!("{n} waiting") })))
+                        .child(
+                            div()
+                                .id("qlist")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .when(n == 0, |el| el.child(ui::empty_state(IconName::Hand, "Nothing held", if running { "Matching requests will wait here until you forward or drop them." } else { "Turn intercept on to hold matching requests here." })))
+                                .child(self.queue_list(cx)),
+                        ),
+                    self.panel(cx),
+                    cx,
+                )),
             )
     }
 }

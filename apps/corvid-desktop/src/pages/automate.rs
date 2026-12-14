@@ -423,23 +423,15 @@ impl AutomatePage {
 impl Render for AutomatePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.apply_load(window, cx);
-        h_flex()
+        let side = v_flex()
             .size_full()
             .child(
-                v_flex()
-                    .w(px(200.))
-                    .h_full()
-                    .bg(c(theme::BG_1))
-                    .border_r_1()
-                    .border_color(c(theme::LINE))
-                    .child(
-                        ui::toolbar()
-                            .child(ui::caption(format!("{} attacks", self.sessions.len())))
-                            .child(div().flex_1())
-                            .child(Button::new("new").icon(IconName::Plus).label("New").small().on_click(cx.listener(|this, _, _, cx| this.new_session(cx)))),
-                    )
-                    .child(div().id("aslist").flex_1().min_h_0().overflow_y_scroll().child(self.sessions_list(cx))),
+                ui::toolbar()
+                    .child(ui::caption(format!("{} attacks", self.sessions.len())))
+                    .child(div().flex_1())
+                    .child(Button::new("new").icon(IconName::Plus).label("New").small().tooltip("New Automate attack").on_click(cx.listener(|this, _, _, cx| this.new_session(cx)))),
             )
-            .child(div().flex_1().min_w_0().h_full().child(self.panel(cx)))
+            .child(div().id("aslist").flex_1().min_h_0().overflow_y_scroll().child(self.sessions_list(cx)));
+        ui::page_split("automate", 220., true, side, self.panel(cx), cx)
     }
 }
