@@ -303,23 +303,15 @@ impl PluginsPage {
 
 impl Render for PluginsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
+        let side = v_flex()
             .size_full()
             .child(
-                v_flex()
-                    .w(px(240.))
-                    .h_full()
-                    .bg(c(theme::BG_1))
-                    .border_r_1()
-                    .border_color(c(theme::LINE))
-                    .child(
-                        ui::toolbar()
-                            .child(ui::caption(format!("{} packages", self.packages.len())))
-                            .child(div().flex_1())
-                            .child(Button::new("install").icon(IconName::Download).label("Install").small().on_click(cx.listener(|this, _, _, cx| this.show_install(cx)))),
-                    )
-                    .child(div().id("pkg-list").flex_1().min_h_0().overflow_y_scroll().child(self.list(cx))),
+                ui::toolbar()
+                    .child(ui::caption(format!("{} packages", self.packages.len())))
+                    .child(div().flex_1())
+                    .child(Button::new("install").icon(IconName::Download).label("Install").small().tooltip("Install a plugin package").on_click(cx.listener(|this, _, _, cx| this.show_install(cx)))),
             )
-            .child(div().flex_1().min_w_0().h_full().child(self.detail(cx)))
+            .child(div().id("pkg-list").flex_1().min_h_0().overflow_y_scroll().child(self.list(cx)));
+        ui::page_split("plugins", 240., true, side, self.detail(cx), cx)
     }
 }

@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use corvid_store::ProjectInfo;
 
 use crate::backend::BackendHandle;
-use crate::theme::{self, c, ca};
+use crate::theme::{self, c};
 use crate::ui;
 
 /// Emitted after the selected project changes.
@@ -150,8 +150,8 @@ impl Render for ProjectsPage {
                 .gap_3()
                 .items_center()
                 .border_b_1()
-                .border_color(c(theme::LINE))
-                .when(is_current, |d| d.bg(ca(theme::ACCENT, 0.10)))
+                .border_color(c(theme::LINE_SOFT))
+                .when(is_current, |d| d.bg(theme::selection()))
                 .child(ui::icon(IconName::FolderKanban, 14., if is_current { theme::ACCENT } else { theme::FG_DIM }))
                 .child(
                     div().flex_1().child(if self.renaming.as_deref() == Some(p.id.as_str()) {
@@ -190,20 +190,17 @@ impl Render for ProjectsPage {
                         }),
                 )
         });
+        let empty = self.projects.is_empty();
         v_flex()
             .size_full()
             .child(
-                h_flex()
-                    .p_2()
-                    .gap_2()
-                    .bg(c(theme::BG_1))
-                    .border_b_1()
-                    .border_color(c(theme::LINE))
-                    .child(div().w(px(280.)).child(Input::new(&self.new_name)))
-                    .child(Button::new("create").primary().icon(IconName::Plus).label("Create").on_click(cx.listener(|this, _, window, cx| this.create(window, cx))))
-                    .when_some(self.error.clone(), |d, e| d.child(div().text_color(c(theme::ERR)).child(e))),
+                ui::toolbar()
+                    .child(div().w(px(280.)).child(Input::new(&self.new_name).small()))
+                    .child(Button::new("create").primary().small().icon(IconName::Plus).label("Create").on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))),
             )
+            .child(ui::error_banner(&self.error))
             .child(ui::section_with("Projects", ui::caption(format!("{}", self.projects.len()))))
-            .child(v_flex().children(rows))
+            .when(empty, |d| d.child(div().flex_1().child(ui::empty_state(IconName::FolderKanban, "No projects yet", "Name a project above and press Create. Each project keeps its own history, replay sessions and findings."))))
+            .child(div().id("projects-list").flex_1().min_h_0().overflow_y_scroll().child(v_flex().children(rows)))
     }
 }

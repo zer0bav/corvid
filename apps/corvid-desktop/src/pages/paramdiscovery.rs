@@ -124,14 +124,12 @@ impl ParamDiscoveryPage {
 impl Render for ParamDiscoveryPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let running = self.running;
-        h_flex()
-            .size_full()
-            .child(
+        ui::page_split(
+            "paramdiscovery",
+            420.,
+            true,
                 v_flex()
-                    .w(px(420.))
-                    .h_full()
-                    .border_r_1()
-                    .border_color(c(theme::LINE))
+                    .size_full()
                     .child(
                         ui::toolbar()
                             .child(div().w(px(180.)).child(Input::new(&self.host)))
@@ -164,9 +162,7 @@ impl Render for ParamDiscoveryPage {
                     .child(v_flex().flex_1().min_h_0().child(ui::editor(&self.request, false)))
                     .child(ui::section("Candidate parameters"))
                     .child(v_flex().flex_1().min_h_0().child(ui::editor(&self.words, false))),
-            )
-            .child(
-                div().flex_1().min_w_0().h_full().child(match &self.report {
+                div().size_full().child(match &self.report {
                     Some(r) => self.results(r),
                     None => v_flex()
                         .size_full()
@@ -175,6 +171,7 @@ impl Render for ParamDiscoveryPage {
                         .child(if running { ui::empty_state(IconName::Loader, "Probing…", "Each candidate is sent in batches and compared with the baseline response.") } else { ui::empty_state(IconName::ScanSearch, "No results yet", "Set a host, paste a base request and a list of candidate names, then press Run. Parameters that change the response are listed here.") })
                         .into_any_element(),
                 }),
-            )
+            cx,
+        )
     }
 }

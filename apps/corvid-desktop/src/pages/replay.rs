@@ -419,6 +419,7 @@ impl ReplayPage {
                 Button::new("prev")
                     .icon(IconName::ChevronLeft)
                     .ghost()
+                    .tooltip("Previous attempt")
                     .xsmall()
                     .disabled(pos.is_none_or(|p| p == 0))
                     .on_click(cx.listener(|this, _, _, cx| this.step_attempt(-1, cx))),
@@ -427,6 +428,7 @@ impl ReplayPage {
                 Button::new("next")
                     .icon(IconName::ChevronRight)
                     .ghost()
+                    .tooltip("Next attempt")
                     .xsmall()
                     .disabled(pos.is_none_or(|p| p + 1 >= total))
                     .on_click(cx.listener(|this, _, _, cx| this.step_attempt(1, cx))),
