@@ -154,7 +154,7 @@ impl Proxy {
 
     async fn serve_transparent(self: Arc<Self>, listener: TcpListener, cfg: TransparentConfig) -> Result<()> {
         loop {
-            let (tcp, peer) = listener.accept().await?;
+            let Some((tcp, peer)) = accept(&listener).await else { continue };
             tcp.set_nodelay(true).ok();
             let this = self.clone();
             let cfg = cfg.clone();
@@ -181,6 +181,10 @@ impl Proxy {
                 tracing::debug!("transparent TLS connection without SNI: target unknown, dropping");
                 return Ok(());
             };
+            if is_self_target(&host, cfg.tls_port, cfg.listen) {
+                tracing::debug!(%host, "transparent TLS target is the proxy itself, dropping");
+                return Ok(());
+            }
             self.exchange_loop(Conn::new(Box::new(tls)), Some(Target { host, port: cfg.tls_port, tls: true })).await
         } else {
             let Some(h) = conn.peek_header("host").await? else {
@@ -189,6 +193,10 @@ impl Proxy {
             };
             let h = String::from_utf8_lossy(&h);
             let (host, port) = parse_authority(h.trim(), cfg.http_port).unwrap_or_else(|| (h.trim().to_string(), cfg.http_port));
+            if is_self_target(&host, port, cfg.listen) {
+                conn.write_all(&simple_response(508, "corvid transparent proxy: request targets the proxy itself")).await.ok();
+                return Ok(());
+            }
             self.exchange_loop(conn, Some(Target { host, port, tls: false })).await
         }
     }
@@ -207,7 +215,7 @@ impl Proxy {
 
     pub async fn serve(self: Arc<Self>, listener: TcpListener, api: Option<ApiHandler>) -> Result<()> {
         loop {
-            let (tcp, peer) = listener.accept().await?;
+            let Some((tcp, peer)) = accept(&listener).await else { continue };
             tcp.set_nodelay(true).ok();
             let this = self.clone();
             let api = api.clone();
@@ -270,7 +278,16 @@ impl Proxy {
     async fn exchange_loop(self: Arc<Self>, mut conn: Conn<BoxIo>, fixed: Option<Target>) -> Result<()> {
         let mut upstream: Option<Upstream> = None;
         loop {
-            let Some(req) = conn.read_request().await? else { return Ok(()) };
+            let req = match conn.read_request().await {
+                Ok(Some(req)) => req,
+                Ok(None) => return Ok(()),
+                Err(e @ (Error::Http(_) | Error::TooLarge)) => {
+                    let status = if matches!(e, Error::TooLarge) { 413 } else { 400 };
+                    conn.write_all(&simple_response(status, &format!("corvid: {e}"))).await.ok();
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+            };
             let (target, origin, raw) = if req.target.starts_with("http://") || req.target.starts_with("https://") {
                 let Some((t, origin)) = parse_absolute(&req.target) else {
                     conn.write_all(&simple_response(400, "Invalid request target")).await?;
@@ -422,6 +439,37 @@ async fn flush_leftover(io: &mut BoxIo, buf: BytesMut) -> Result<()> {
     Ok(())
 }
 
+/// Accept one connection. Errors (e.g. out of file descriptors) are logged and, for
+/// resource exhaustion, followed by a short pause instead of stopping the listener.
+pub(crate) async fn accept(listener: &TcpListener) -> Option<(TcpStream, SocketAddr)> {
+    match listener.accept().await {
+        Ok(c) => Some(c),
+        Err(e) => {
+            let exhausted = matches!(e.raw_os_error(), Some(23 | 24)) // ENFILE, EMFILE
+                || e.kind() == std::io::ErrorKind::OutOfMemory;
+            tracing::warn!(error = %e, "accept failed");
+            let pause = if exhausted { 500 } else { 50 };
+            tokio::time::sleep(std::time::Duration::from_millis(pause)).await;
+            None
+        }
+    }
+}
+
+/// Whether `host:port` would connect back to the listener at `own` (a forwarding loop).
+fn is_self_target(host: &str, port: u16, own: SocketAddr) -> bool {
+    if port != own.port() {
+        return false;
+    }
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.is_loopback() || ip.is_unspecified() || ip == own.ip(),
+        Err(_) => false,
+    }
+}
+
 fn simple_response(code: u16, msg: &str) -> Vec<u8> {
     let reason = http::StatusCode::from_u16(code).ok().and_then(|s| s.canonical_reason()).unwrap_or("");
     format!(
@@ -481,6 +529,19 @@ mod tests {
         let (t, o) = parse_absolute("https://[::1]?x").unwrap();
         assert_eq!((t.host.as_str(), t.port, o.as_str()), ("::1", 443, "/?x"));
         assert!(parse_absolute("ftp://x").is_none());
+    }
+
+    #[test]
+    fn self_target_detected() {
+        let own: SocketAddr = "0.0.0.0:8081".parse().unwrap();
+        assert!(is_self_target("127.0.0.1", 8081, own));
+        assert!(is_self_target("localhost", 8081, own));
+        assert!(is_self_target("::1", 8081, own));
+        assert!(is_self_target("0.0.0.0", 8081, own));
+        assert!(!is_self_target("127.0.0.1", 80, own));
+        assert!(!is_self_target("example.com", 8081, own));
+        let own: SocketAddr = "10.0.0.5:8081".parse().unwrap();
+        assert!(is_self_target("10.0.0.5", 8081, own));
     }
 
     #[test]
