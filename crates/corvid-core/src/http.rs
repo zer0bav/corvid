@@ -182,12 +182,16 @@ pub fn dechunk(body: &[u8]) -> Vec<u8> {
         if size == 0 {
             return out;
         }
-        if i + size > body.len() {
-            out.extend_from_slice(&body[i..]);
-            return out;
-        }
-        out.extend_from_slice(&body[i..i + size]);
-        i += size;
+        // A hostile size (e.g. `ffffffffffffffff`) must not overflow the offset.
+        let end = match i.checked_add(size) {
+            Some(end) if end <= body.len() => end,
+            _ => {
+                out.extend_from_slice(&body[i..]);
+                return out;
+            }
+        };
+        out.extend_from_slice(&body[i..end]);
+        i = end;
         while i < body.len() && (body[i] == b'\r' || body[i] == b'\n') {
             i += 1;
             if body.get(i - 1) == Some(&b'\n') {
@@ -197,33 +201,49 @@ pub fn dechunk(body: &[u8]) -> Vec<u8> {
     }
 }
 
+/// Most bytes a compressed body may inflate to; the rest is cut (decompression bombs).
+pub const MAX_DECOMPRESSED: u64 = 64 * 1024 * 1024;
+
+/// Read at most [`MAX_DECOMPRESSED`] bytes from a decoder. Returns `None` on a decode
+/// error, otherwise the bytes and whether the output was cut at the limit.
+pub fn read_limited(r: impl Read) -> Option<(Vec<u8>, bool)> {
+    let mut out = Vec::new();
+    r.take(MAX_DECOMPRESSED + 1).read_to_end(&mut out).ok()?;
+    let truncated = out.len() as u64 > MAX_DECOMPRESSED;
+    out.truncate(MAX_DECOMPRESSED as usize);
+    Some((out, truncated))
+}
+
 /// The body with transfer- and content-encodings removed (chunked, gzip, deflate).
+/// Inflated output is capped at [`MAX_DECOMPRESSED`] bytes.
 pub fn decoded_body(raw: &[u8]) -> Vec<u8> {
-    let Some(head) = parse_head(raw) else { return Vec::new() };
+    decoded_body_limited(raw).0
+}
+
+/// Like [`decoded_body`], also telling whether decompression hit the size cap.
+pub fn decoded_body_limited(raw: &[u8]) -> (Vec<u8>, bool) {
+    let Some(head) = parse_head(raw) else { return (Vec::new(), false) };
     let mut b = raw[head.body..].to_vec();
     if head.header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
         b = dechunk(&b);
     }
     match head.header("content-encoding").map(|v| v.trim().to_ascii_lowercase()) {
         Some(e) if e == "gzip" || e == "x-gzip" => {
-            let mut out = Vec::new();
-            if flate2::read::MultiGzDecoder::new(&b[..]).read_to_end(&mut out).is_ok() {
-                return out;
+            if let Some(r) = read_limited(flate2::read::MultiGzDecoder::new(&b[..])) {
+                return r;
             }
         }
         Some(e) if e == "deflate" => {
-            let mut out = Vec::new();
-            if flate2::read::ZlibDecoder::new(&b[..]).read_to_end(&mut out).is_ok() {
-                return out;
+            if let Some(r) = read_limited(flate2::read::ZlibDecoder::new(&b[..])) {
+                return r;
             }
-            out.clear();
-            if flate2::read::DeflateDecoder::new(&b[..]).read_to_end(&mut out).is_ok() {
-                return out;
+            if let Some(r) = read_limited(flate2::read::DeflateDecoder::new(&b[..])) {
+                return r;
             }
         }
         _ => {}
     }
-    b
+    (b, false)
 }
 
 /// Percent-decode (`+` as space when `form` is set).
@@ -392,7 +412,9 @@ fn indent_markup(s: &str) -> String {
             push_line(&mut out, depth, tag);
         } else if let Some(t) = raw_block {
             let close = format!("</{}", &t[1..]);
-            let end = rest.to_ascii_lowercase().find(&close).unwrap_or(rest.len());
+            // Search after the opening tag: `<script </script>` has its only `>` inside
+            // the close tag, which would put `end` before `gt + 1`.
+            let end = rest[gt + 1..].to_ascii_lowercase().find(&close).map_or(rest.len(), |i| gt + 1 + i);
             push_line(&mut out, depth, tag);
             let inner = &rest[gt + 1..end];
             for l in inner.lines() {
@@ -616,6 +638,35 @@ pub fn request_for_url(url: &str) -> Option<(Vec<u8>, String, u16, bool)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dechunk_hostile_size_does_not_panic() {
+        assert_eq!(super::dechunk(b"ffffffffffffffff\r\nabc\r\n0\r\n\r\n"), b"abc\r\n0\r\n\r\n");
+        assert_eq!(super::dechunk(b"3\r\nabc\r\n0\r\n\r\n"), b"abc");
+    }
+
+    #[test]
+    fn indent_markup_unclosed_script_tag() {
+        for html in ["<script </script>", "<style </style>", "<script <x></script>", "<script"] {
+            let _ = super::indent_markup(html);
+        }
+    }
+
+    #[test]
+    fn decompression_is_capped() {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        let zeros = vec![0u8; 1024 * 1024];
+        for _ in 0..(super::MAX_DECOMPRESSED / zeros.len() as u64 + 2) {
+            enc.write_all(&zeros).unwrap();
+        }
+        let gz = enc.finish().unwrap();
+        let mut raw = format!("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n", gz.len()).into_bytes();
+        raw.extend_from_slice(&gz);
+        let (body, truncated) = super::decoded_body_limited(&raw);
+        assert!(truncated);
+        assert_eq!(body.len() as u64, super::MAX_DECOMPRESSED);
+    }
+
     #[test]
     fn display_text_hides_binary_and_cuts_long_bodies() {
         let mut img = b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n".to_vec();
