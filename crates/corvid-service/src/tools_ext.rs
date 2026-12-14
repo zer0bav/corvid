@@ -136,7 +136,7 @@ async fn automate_create(svc: &Service, a: &Value) -> ToolResult {
         extract: arg_str(a, "extract").map(str::to_string),
         grep: arg_str(a, "grep").map(str::to_string),
     };
-    let planned = crate::automate::plan(&config).len();
+    let planned = crate::automate::plan(&config).map_err(e)?.len();
     if planned > MAX_AUTOMATE_REQUESTS {
         return Err(format!("{planned} requests planned; at most {MAX_AUTOMATE_REQUESTS} for an AI-created session"));
     }
@@ -148,8 +148,9 @@ async fn automate_start(svc: &Arc<Service>, a: &Value) -> ToolResult {
     let id = need_i64(a, "session_id")?;
     let cfg = svc.automate_session(id).await.map_err(e)?.ok_or_else(|| format!("no automate session {id}"))?.data;
     scope_guard(svc, &cfg.connection.host, &request_path(&cfg.template)).await?;
+    let planned = crate::automate::plan(&cfg).map_err(e)?.len();
     let task = svc.start_automate(id).await.map_err(e)?;
-    Ok(json!({ "task_id": task, "session_id": id, "planned_requests": crate::automate::plan(&cfg).len(), "note": "poll automate_results for progress" }))
+    Ok(json!({ "task_id": task, "session_id": id, "planned_requests": planned, "note": "poll automate_results for progress" }))
 }
 
 fn automate_results(svc: &Service, a: &Value) -> ToolResult {
