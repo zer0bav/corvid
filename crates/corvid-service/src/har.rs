@@ -94,12 +94,9 @@ pub fn document(entries: Vec<Value>) -> Value {
 }
 
 fn split_url(url: &str) -> Option<(bool, String, u16, String)> {
-    let (tls, rest) = if let Some(r) = url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        return None;
+    let (tls, rest) = match url.strip_prefix("https://") {
+        Some(r) => (true, r),
+        None => (false, url.strip_prefix("http://")?),
     };
     let split = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (auth, tail) = rest.split_at(split);
@@ -245,7 +242,7 @@ pub fn entry_to_raw(e: &Value) -> Option<Imported> {
         });
         let reason = s["statusText"].as_str().unwrap_or("");
         let raw = http::build(
-            &format!("HTTP/1.1 {status} {reason}").trim_end().to_string(),
+            format!("HTTP/1.1 {status} {reason}").trim_end(),
             &headers,
             &body,
         );
