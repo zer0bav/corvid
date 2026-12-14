@@ -37,6 +37,8 @@ pub struct WorkflowsPage {
     pending_out: Option<String>,
     error: Option<SharedString>,
     status: Option<SharedString>,
+    search: Entity<InputState>,
+    _subs: Vec<Subscription>,
 }
 
 const SAMPLE: &str = "# one step per line — decode/encode <codec>, replace/regex <a> => <b>, prefix/suffix <text>\ndecode base64\n";
@@ -44,12 +46,32 @@ const ACTIVE_SAMPLE: &str = "# active: rewrite the request, then header <Name>: 
 const PASSIVE_SAMPLE: &str = "# passive: runs on every captured response while enabled; expect/expect-not <regex> match the response, finding <title> reports it (no send)\nexpect (?i)(stack trace|traceback|exception in thread)\nfinding Stack trace in response\n";
 
 impl WorkflowsPage {
+    pub fn search_input(&self) -> Entity<InputState> {
+        self.search.clone()
+    }
+
+    /// Workflows shown in the list (matching the search box by name or kind).
+    fn visible(&self, cx: &App) -> Vec<&Stored<Workflow>> {
+        let q = self.search.read(cx).value().to_string();
+        self.workflows.iter().filter(|w| ui::matches_query(&q, &[&w.data.name, kind_label(w.data.kind)])).collect()
+    }
+
+    pub fn select_step(&mut self, delta: i32, _: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<i64> = self.visible(cx).iter().map(|w| w.id).collect();
+        if let Some(id) = ui::step_id(&ids, self.selected, delta) {
+            if Some(id) != self.selected {
+                self.select(id, cx);
+            }
+        }
+    }
+
     pub fn new(backend: BackendHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Workflow name"));
         let steps = ui::code_editor(window, cx, "");
         let test_in = ui::code_editor(window, cx, "");
         let test_out = ui::code_editor(window, cx, "");
         let request_id = cx.new(|cx| InputState::new(window, cx).placeholder("Request ID"));
+        let (search, sub) = ui::search_input("Search workflows", window, cx);
         let mut this = WorkflowsPage {
             backend,
             workflows: Vec::new(),
@@ -66,6 +88,8 @@ impl WorkflowsPage {
             autorun: None,
             error: None,
             status: None,
+            search,
+            _subs: vec![sub],
         };
         this.reload(cx);
         this.listen(cx);
@@ -269,10 +293,15 @@ impl WorkflowsPage {
         let svc = self.backend.service();
         let fut = self.backend.call(async move { svc.delete_workflow(id).await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
-            let _ = fut.await;
+            let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
-                if this.selected == Some(id) {
-                    this.new_workflow(cx);
+                match r {
+                    Ok(_) => {
+                        if this.selected == Some(id) {
+                            this.new_workflow(cx);
+                        }
+                    }
+                    Err(e) => this.error = Some(format!("Could not delete the workflow: {e}").into()),
                 }
                 this.reload(cx);
             });
@@ -305,21 +334,21 @@ impl WorkflowsPage {
     }
 
     fn list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.workflows.iter().map(|w| {
+        let visible = self.visible(cx);
+        if visible.is_empty() && !self.workflows.is_empty() {
+            return v_flex().size_full().child(ui::empty_state(IconName::Search, "No matching workflows", "")).into_any_element();
+        }
+        let rows = visible.into_iter().map(|w| {
             let id = w.id;
             let active = self.selected == Some(id);
             let on = w.data.enabled;
-            let kind = match w.data.kind {
-                WorkflowKind::Convert => "convert",
-                WorkflowKind::Passive => "passive",
-                WorkflowKind::Active => "active",
-            };
+            let kind = kind_label(w.data.kind);
             ui::list_row(("wf", id as usize), IconName::Workflow, w.data.name.clone(), None, active)
                 .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
                 .child(ui::tag(kind, c(theme::FG_DIM)))
                 .child(ui::tag(if on { "on" } else { "off" }, c(if on { theme::OK } else { theme::FG_FAINT })))
         });
-        v_flex().size_full().children(rows)
+        v_flex().size_full().children(rows).into_any_element()
     }
 
     fn kind_button(&self, k: WorkflowKind, label: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
@@ -365,7 +394,10 @@ impl WorkflowsPage {
                     .when_some(self.status.clone(), |el, s| el.child(div().text_xs().text_color(c(theme::OK)).child(s)))
                     .child(Button::new("save").icon(IconName::Save).label("Save").small().primary().on_click(cx.listener(|this, _, _, cx| this.save(cx))))
                     .when_some(selected, |el, id| {
-                        el.child(Button::new("del").icon(IconName::Trash).label("Delete").small().danger().on_click(cx.listener(move |this, _, _, cx| this.delete(id, cx))))
+                        el.child(Button::new("del").icon(IconName::Trash).label("Delete").small().danger().on_click(cx.listener(move |this, _, window, cx| {
+                            let name = this.workflows.iter().find(|w| w.id == id).map(|w| w.data.name.clone()).unwrap_or_default();
+                            ui::confirm(window, cx, "Delete workflow?", format!("\"{name}\" and its steps will be removed. This cannot be undone."), "Delete workflow", move |this, _, cx| this.delete(id, cx));
+                        })))
                     }),
             )
             .child(ui::error_banner(&self.error))
@@ -440,23 +472,22 @@ impl Render for WorkflowsPage {
         if let Some(text) = self.pending_out.take() {
             self.test_out.update(cx, |s, cx| s.set_value(text, window, cx));
         }
-        h_flex()
+        let side = v_flex()
             .size_full()
-            .child(
-                v_flex()
-                    .w(px(240.))
-                    .h_full()
-                    .bg(c(theme::BG_1))
-                    .border_r_1()
-                    .border_color(c(theme::LINE))
-                    .child(
-                        ui::toolbar()
-                            .child(ui::caption(format!("{} workflows", self.workflows.len())))
-                            .child(div().flex_1())
-                            .child(Button::new("new").icon(IconName::Plus).label("New").small().on_click(cx.listener(|this, _, _, cx| this.new_workflow(cx)))),
-                    )
-                    .child(div().id("wf-list").flex_1().min_h_0().overflow_y_scroll().child(self.list(cx))),
-            )
-            .child(div().flex_1().min_w_0().h_full().child(self.editor_panel(cx)))
+            .child(ui::list_toolbar(
+                &self.search,
+                self.workflows.len().to_string(),
+                Some(ui::new_button("new", "New workflow").on_click(cx.listener(|this, _, _, cx| this.new_workflow(cx)))),
+            ))
+            .child(div().id("wf-list").flex_1().min_h_0().overflow_y_scroll().child(self.list(cx)));
+        ui::page_split("workflows", 260., true, side, self.editor_panel(cx), cx)
+    }
+}
+
+fn kind_label(kind: WorkflowKind) -> &'static str {
+    match kind {
+        WorkflowKind::Convert => "convert",
+        WorkflowKind::Passive => "passive",
+        WorkflowKind::Active => "active",
     }
 }

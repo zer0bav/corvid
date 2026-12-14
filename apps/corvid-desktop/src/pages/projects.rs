@@ -175,7 +175,18 @@ impl Render for ProjectsPage {
                         })
                         .child(Button::new(("rename", i)).small().ghost().icon(IconName::Pencil).label("Rename").on_click(cx.listener(move |this, _, window, cx| this.start_rename(&id3, window, cx))))
                         .when(!is_current, |d| {
-                            d.child(Button::new(("delete", i)).xsmall().ghost().icon(IconName::Trash).tooltip("Delete project").on_click(cx.listener(move |this, _, _, cx| this.delete(id2.clone(), cx))))
+                            d.child(Button::new(("delete", i)).xsmall().ghost().icon(IconName::Trash).tooltip("Delete project").on_click(cx.listener(move |this, _, window, cx| {
+                                let id = id2.clone();
+                                let name = this.projects.iter().find(|(p, _)| p.id == id).map(|(p, _)| p.name.clone()).unwrap_or_default();
+                                ui::confirm(
+                                    window,
+                                    cx,
+                                    "Delete project?",
+                                    format!("\"{name}\" will be deleted with all of its history, replay sessions, findings and settings. This cannot be undone."),
+                                    "Delete project",
+                                    move |this, _, cx| this.delete(id.clone(), cx),
+                                );
+                            })))
                         }),
                 )
         });

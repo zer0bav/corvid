@@ -234,10 +234,15 @@ impl MatchReplacePage {
         let svc = self.backend.service();
         let fut = self.backend.call(async move { svc.delete_tamper_rule(id).await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
-            let _ = fut.await;
+            let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
-                if this.selected == Some(id) {
-                    this.selected = None;
+                match r {
+                    Ok(_) => {
+                        if this.selected == Some(id) {
+                            this.selected = None;
+                        }
+                    }
+                    Err(e) => this.error = Some(format!("Could not delete the rule: {e}").into()),
                 }
                 this.reload(cx);
             });
@@ -298,7 +303,10 @@ impl MatchReplacePage {
                     .child(div().w(px(220.)).child(Input::new(&self.name)))
                     .child(div().flex_1())
                     .child(Button::new("save").icon(IconName::Save).label("Save").small().primary().on_click(cx.listener(|this, _, _, cx| this.save(cx))))
-                    .child(Button::new("del").icon(IconName::Trash).label("Delete").small().danger().on_click(cx.listener(move |this, _, _, cx| this.delete(id, cx)))),
+                    .child(Button::new("del").icon(IconName::Trash).label("Delete").small().danger().on_click(cx.listener(move |this, _, window, cx| {
+                        let name = this.rules.iter().find(|r| r.id == id).map(|r| r.name.clone()).unwrap_or_default();
+                        ui::confirm(window, cx, "Delete rule?", format!("\"{name}\" will stop rewriting traffic and be removed."), "Delete rule", move |this, _, cx| this.delete(id, cx));
+                    }))),
             )
             .child(ui::error_banner(&self.error))
             .child(ui::section("Operation"))

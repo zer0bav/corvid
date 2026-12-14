@@ -275,7 +275,9 @@ impl Render for OobPage {
                     .gap_1()
                     .child(Button::new("oob-refresh").ghost().xsmall().icon(IconName::RefreshCw).label("Refresh").on_click(cx.listener(|this, _, _, cx| this.reload_interactions(cx))))
                     .when(count > 0, |d| {
-                        d.child(Button::new("oob-clear").ghost().xsmall().icon(IconName::Trash).label("Clear").on_click(cx.listener(|this, _, _, cx| this.clear(cx))))
+                        d.child(Button::new("oob-clear").ghost().xsmall().icon(IconName::Trash).label("Clear").on_click(cx.listener(|_, _, window, cx| {
+                            ui::confirm(window, cx, "Clear interactions?", "Every captured DNS and HTTP callback will be removed from the list.", "Clear", |this, _, cx| this.clear(cx));
+                        })))
                     }),
             ))
             .when(count == 0, |d| {

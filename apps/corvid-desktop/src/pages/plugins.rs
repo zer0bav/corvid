@@ -180,13 +180,18 @@ impl PluginsPage {
         let svc = self.backend.service();
         let fut = self.backend.call(async move { svc.delete_plugin_package(id).await.map_err(|e| e.to_string()) });
         cx.spawn(async move |this, cx| {
-            let _ = fut.await;
+            let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
-                if this.selected == Some(id) {
-                    this.selected = None;
-                    this.plugins.clear();
+                match r {
+                    Ok(_) => {
+                        if this.selected == Some(id) {
+                            this.selected = None;
+                            this.plugins.clear();
+                        }
+                        this.status = Some("Uninstalled".into());
+                    }
+                    Err(e) => this.error = Some(format!("Could not uninstall: {e}").into()),
                 }
-                this.status = Some("Uninstalled".into());
                 this.reload(cx);
             });
         })
@@ -260,7 +265,9 @@ impl PluginsPage {
                     .child(ui::tag(&pkg.origin, c(theme::FG_FAINT)))
                     .child(div().flex_1())
                     .when_some(self.status.clone(), |el, s| el.child(div().text_xs().text_color(c(theme::OK)).child(s)))
-                    .child(Button::new("uninstall").icon(IconName::Trash).label("Uninstall").small().danger().on_click(cx.listener(move |this, _, _, cx| this.uninstall(id, cx)))),
+                    .child(Button::new("uninstall").icon(IconName::Trash).label("Uninstall").small().danger().on_click(cx.listener(move |_, _, window, cx| {
+                        ui::confirm(window, cx, "Uninstall plugin?", "The plugin package and its settings will be removed.", "Uninstall", move |this, _, cx| this.uninstall(id, cx));
+                    }))),
             )
             .child(ui::error_banner(&self.error))
             .when_some(pkg.description.clone(), |el, d| el.child(div().px_3().py_2().text_sm().text_color(c(theme::FG_DIM)).child(d)))

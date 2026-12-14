@@ -941,9 +941,12 @@ impl AssistantPage {
                             .loading(testing)
                             .on_click(cx.listener(move |this, _, _, cx| this.test_mcp(n2.clone(), cx))),
                     )
-                    .child(Button::new(("mcp-remove", i)).ghost().xsmall().icon(IconName::Trash).on_click(cx.listener(move |this, _, _, cx| {
-                        let list = this.mcp.iter().filter(|x| x.name != n3).cloned().collect();
-                        this.save_mcp(list, cx);
+                    .child(Button::new(("mcp-remove", i)).ghost().xsmall().icon(IconName::Trash).tooltip("Remove server").on_click(cx.listener(move |_, _, window, cx| {
+                        let n3 = n3.clone();
+                        ui::confirm(window, cx, "Remove MCP server?", format!("\"{n3}\" will be removed from the assistant's tools."), "Remove", move |this, _, cx| {
+                            let list = this.mcp.iter().filter(|x| x.name != n3).cloned().collect();
+                            this.save_mcp(list, cx);
+                        });
                     })))
             }))
             .child(
@@ -1095,7 +1098,9 @@ impl Render for AssistantPage {
                             })),
                     )
                     .when(count > 0 && !self.agent_active(), |d| {
-                        d.child(Button::new("ai-clear").ghost().small().icon(IconName::Eraser).label("Clear").on_click(cx.listener(|this, _, _, cx| this.clear_chat(cx))))
+                        d.child(Button::new("ai-clear").ghost().small().icon(IconName::Eraser).label("Clear").on_click(cx.listener(|_, _, window, cx| {
+                            ui::confirm(window, cx, "Clear the conversation?", "The chat transcript and its tool results will be removed.", "Clear chat", |this, _, cx| this.clear_chat(cx));
+                        })))
                     }),
             )
             .child(ui::error_banner(&self.error))
