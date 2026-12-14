@@ -665,28 +665,36 @@ impl FindingsPage {
                             )
                             .when(triaged, |el| {
                                 el.child(ui::icon(IconName::Sparkles, 12., theme::VIOLET))
-                            }),
+                            })
+                            .child(
+                                div().flex_shrink_0().child(ui::tag(
+                                    label(&row.status),
+                                    c(status_color(&row.status)),
+                                )),
+                            ),
                     )
                     .child(
-                        div()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_xs()
-                            .text_color(c(theme::FG_FAINT))
-                            .child(format!("{}{}", row.host, row.path)),
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_xs()
+                                    .text_color(c(theme::FG_FAINT))
+                                    .child(format!("{}{}", row.host, row.path)),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(c(theme::FG_FAINT))
+                                    .child(ui::time_ago(&row.created_at)),
+                            ),
                     ),
-            )
-            .child(
-                v_flex()
-                    .items_end()
-                    .gap_1()
-                    .child(ui::tag(label(&row.status), c(status_color(&row.status))))
-                    .child(ui::caption(format!(
-                        "{} · {}",
-                        row.reporter,
-                        ui::time_ago(&row.created_at)
-                    ))),
             )
             .context_menu(move |menu, _, _| ui::request_menu(menu, request_id))
     }

@@ -372,7 +372,8 @@ pub fn bar_row(
         .child(
             div()
                 .w(px(150.))
-                .flex_shrink_0()
+                .min_w(px(40.))
+                .flex_shrink(1.)
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()

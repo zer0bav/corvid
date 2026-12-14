@@ -364,9 +364,10 @@ impl DashboardPage {
         h_flex()
             .gap_3()
             .items_start()
-            .child(status.flex_1())
-            .child(methods.flex_1())
-            .child(transport.flex_1())
+            .flex_wrap()
+            .child(status.flex_1().min_w(px(260.)))
+            .child(methods.flex_1().min_w(px(260.)))
+            .child(transport.flex_1().min_w(px(260.)))
     }
 
     fn tops(&self, s: &RequestStats) -> impl IntoElement {
