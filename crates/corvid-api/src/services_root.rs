@@ -63,7 +63,8 @@ impl ServicesQuery {
             last: last.map(|n| n as i64),
             after,
             before,
-            reporter: filter.and_then(|f| f.reporter),
+            reporter: filter.as_ref().and_then(|f| f.reporter.clone()),
+            severity: filter.and_then(|f| f.severity),
             order: order.as_ref().map(|o| match o.by {
                 FindingOrderBy::Id => corvid_store::FindingOrder::Id,
                 FindingOrderBy::Title => corvid_store::FindingOrder::Title,
@@ -88,7 +89,8 @@ impl ServicesQuery {
         let project = project(ctx).await?;
         let args = corvid_store::FindingArgs {
             first: limit.map(|n| n as i64),
-            reporter: filter.and_then(|f| f.reporter),
+            reporter: filter.as_ref().and_then(|f| f.reporter.clone()),
+            severity: filter.and_then(|f| f.severity),
             offset: offset.map(|n| n as i64),
             ..Default::default()
         };
@@ -469,6 +471,24 @@ impl ServicesMutation {
         let project = project(ctx).await?;
         let f = service(ctx).update_finding(parse_id(&id)?, input.title.as_deref(), input.description.as_deref(), input.hidden).await.map_err(svc)?;
         Ok(UpdateFindingPayload { finding: f.map(|f| Finding(f, project)) })
+    }
+    async fn update_finding_triage(&self, ctx: &Context<'_>, id: ID, severity: Option<String>, status: Option<String>) -> Result<UpdateFindingPayload> {
+        let project = project(ctx).await?;
+        let f = service(ctx).set_finding_triage(parse_id(&id)?, severity.as_deref(), status.as_deref()).await.map_err(svc)?;
+        Ok(UpdateFindingPayload { finding: f.map(|f| Finding(f, project)) })
+    }
+    /// Export requests (optionally narrowed by an HTTPQL filter) as HAR 1.2 JSON.
+    async fn export_har(&self, ctx: &Context<'_>, filter: Option<String>) -> Result<ExportHarPayload> {
+        let (content, count) = service(ctx).export_har(filter.as_deref(), None).await.map_err(svc)?;
+        Ok(ExportHarPayload { filename: "corvid.har".into(), content, count: count as i32 })
+    }
+    /// Import a HAR file into the project history.
+    async fn import_har(&self, ctx: &Context<'_>, file: async_graphql::Upload) -> Result<ImportHarPayload> {
+        let mut content = file.value(ctx)?.content;
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut content, &mut bytes).map_err(|e| async_graphql::Error::new(e.to_string()))?;
+        let imported = service(ctx).import_har(&bytes).await.map_err(svc)?;
+        Ok(ImportHarPayload { imported: imported as i32 })
     }
     async fn export_findings(&self, _ctx: &Context<'_>, _input: ExportFindingsInput) -> Result<ExportFindingsPayload> {
         Ok(ExportFindingsPayload { export: Some(DataExportOnDemand { id: gid(0) }), error: None })

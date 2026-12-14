@@ -9,8 +9,10 @@ pub mod ai;
 pub mod automate;
 pub mod decoder;
 pub mod dns;
+pub mod bundle;
 pub mod env;
 pub mod files;
+pub mod har;
 pub mod hooks;
 pub mod intel;
 pub mod intercept;
@@ -299,6 +301,16 @@ impl Service {
 
     pub async fn update_finding(&self, id: i64, title: Option<&str>, description: Option<&str>, hidden: Option<bool>) -> Result<Option<FindingRow>> {
         let out = self.project().await?.update_finding(id, title, description, hidden).await?;
+        self.emit(ServiceEvent::FindingsChanged);
+        Ok(out)
+    }
+
+    /// Set the severity and/or status of a finding.
+    pub async fn set_finding_triage(&self, id: i64, severity: Option<&str>, status: Option<&str>) -> Result<Option<FindingRow>> {
+        let out = self.project().await?.set_finding_triage(id, severity, status).await.map_err(|e| match e {
+            corvid_store::Error::Conflict(m) => Error::Invalid(m),
+            e => e.into(),
+        })?;
         self.emit(ServiceEvent::FindingsChanged);
         Ok(out)
     }

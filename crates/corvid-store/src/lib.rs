@@ -6,6 +6,7 @@
 //! <data>/projects/<uuid>/raw.sqlite    raw request/response bytes (attached as `raw`)
 //! ```
 
+mod bundle;
 mod cursor;
 mod docs;
 mod files;

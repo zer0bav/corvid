@@ -363,6 +363,14 @@ impl Finding {
     async fn dedupe_key(&self) -> Option<&str> {
         self.0.dedupe_key.as_deref()
     }
+    /// Triage severity: info, low, medium, high or critical.
+    async fn severity(&self) -> Option<&str> {
+        self.0.severity.as_deref()
+    }
+    /// Triage status: open, confirmed, false_positive or fixed.
+    async fn status(&self) -> &str {
+        &self.0.status
+    }
     async fn created_at(&self) -> Timestamp {
         Timestamp::from_stored(&self.0.created_at)
     }
@@ -420,6 +428,7 @@ pub struct DeleteFindingsInput {
 #[derive(InputObject)]
 pub struct FilterClauseFindingInput {
     pub reporter: Option<String>,
+    pub severity: Option<String>,
 }
 
 #[derive(Enum, Copy, Clone, PartialEq, Eq)]
@@ -471,6 +480,19 @@ pub struct DataExportOnDemand {
 pub struct ExportFindingsPayload {
     pub export: Option<DataExportOnDemand>,
     pub error: Option<DeleteEnvironmentError>,
+}
+
+#[derive(SimpleObject)]
+pub struct ExportHarPayload {
+    pub filename: String,
+    /// HAR 1.2 JSON document.
+    pub content: String,
+    pub count: i32,
+}
+
+#[derive(SimpleObject)]
+pub struct ImportHarPayload {
+    pub imported: i32,
 }
 
 #[derive(SimpleObject)]
