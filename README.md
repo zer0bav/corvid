@@ -26,6 +26,10 @@ agents and a model that learns from your traffic to suggest endpoints, parameter
 - **Native desktop app** (gpui, GPU-rendered, no Electron, no webview): 26 pages, including HTTP
   history, Intercept, Replay, Automate, Sitemap, Findings, Workflows, Match & Replace, Sequencer,
   Comparer, Decoder, Param Discovery, WebSocket history, OOB and an AI Assistant.
+- **Automate** with Sniper, Battering ram, Pitchfork and Cluster bomb modes; list, number range,
+  brute-force and empty payload sets per position; a sortable, filterable results table that marks
+  responses unlike the typical one, flag and extract regexes, the full request and response of each
+  row, Stop, and Ctrl Enter to start.
 - **Web UI** embedded in the server binary, for headless or remote use.
 - **Caido-compatible GraphQL API**: the 74 operations used by the Caido MCP client pass
   ([`tools/compat_check.py`](tools/compat_check.py), checked in CI).

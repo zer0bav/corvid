@@ -271,6 +271,14 @@ pub fn render(template: &[u8], payloads: &[String]) -> Vec<u8> {
     out
 }
 
+/// The text between each pair of markers (the position's original value).
+pub fn position_defaults(template: &[u8]) -> Vec<String> {
+    positions(template)
+        .into_iter()
+        .map(|(start, end)| String::from_utf8_lossy(&template[start + 2..end]).into_owned())
+        .collect()
+}
+
 /// Position count = number of `§...§` pairs.
 pub fn position_count(template: &[u8]) -> usize {
     positions(template).len()
@@ -303,11 +311,13 @@ pub fn plan(config: &AutomateConfig) -> Result<Vec<Vec<String>>> {
     }
     Ok(match config.mode {
         Mode::Sniper => {
-            // One set, one position at a time; other positions stay empty.
+            // One set, one position at a time; other positions keep their original text.
+            let mut defaults = position_defaults(&config.template);
+            defaults.resize(n, String::new());
             let mut out = Vec::new();
             for pos in 0..n {
                 for v in set(0) {
-                    let mut tuple = vec![String::new(); n];
+                    let mut tuple = defaults.clone();
                     tuple[pos] = v.clone();
                     out.push(tuple);
                 }
@@ -551,6 +561,34 @@ mod tests {
             render(tpl, &["a".into(), "b".into()]),
             b"GET /a?q=b HTTP/1.1"
         );
+    }
+
+    #[test]
+    fn sniper_keeps_other_positions() {
+        let tpl = "\u{a7}A\u{a7}-\u{a7}B\u{a7}".as_bytes();
+        assert_eq!(
+            position_defaults(tpl),
+            vec!["A".to_string(), "B".to_string()]
+        );
+        let cfg = AutomateConfig {
+            name: "t".into(),
+            connection: Connection {
+                host: "h".into(),
+                port: 80,
+                is_tls: false,
+                sni: None,
+            },
+            template: tpl.to_vec(),
+            mode: Mode::Sniper,
+            payload_sets: vec![PayloadSet::List(vec!["x".into()])],
+            concurrency: 1,
+            delay_ms: 0,
+            retries: 0,
+            extract: None,
+            grep: None,
+        };
+        let rendered: Vec<Vec<u8>> = plan(&cfg).unwrap().iter().map(|t| render(tpl, t)).collect();
+        assert_eq!(rendered, vec![b"x-B".to_vec(), b"A-x".to_vec()]);
     }
 
     #[test]
