@@ -2,7 +2,7 @@
 //! collections, with session tabs, environment variables and a response diff
 //! against the previous attempt.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use corvid_service::model::{Connection, ReplaySession};
 use corvid_service::replay::RequestSource;
@@ -101,6 +101,11 @@ pub struct ReplayPage {
     loading: bool,
     /// Sessions with a send in flight.
     sending: HashSet<i64>,
+    /// Unsent edits taken from the editors when leaving a session, by session. The next
+    /// `open` of that session saves them again before loading, so the load sees them
+    /// however the earlier save raced; while the session's send is in flight they are
+    /// only held here, as the send clears the old entry's draft when it finishes.
+    drafts: HashMap<i64, DraftSave>,
     error: Option<SharedString>,
     attempts: Vec<Attempt>,
     collections: Vec<(i64, String)>,
@@ -174,6 +179,7 @@ impl ReplayPage {
             loaded: None,
             loading: false,
             sending: HashSet::new(),
+            drafts: HashMap::new(),
             error: None,
             attempts: Vec::new(),
             collections: Vec::new(),
@@ -565,7 +571,18 @@ impl ReplayPage {
     fn open(&mut self, id: i64, cx: &mut Context<Self>) {
         // Keep unsent edits of the entry being left, then drop its state so nothing
         // (e.g. Ctrl+Enter) acts on it while the new session loads.
-        let save = self.take_unsent_edits(cx);
+        let left = self.selected;
+        if let (Some(prev), Some(save)) = (left, self.take_unsent_edits(cx)) {
+            self.drafts.insert(prev, save);
+        }
+        let mut saves = Vec::new();
+        if let Some(prev) = left.filter(|p| *p != id && !self.sending.contains(p)) {
+            saves.extend(self.drafts.get(&prev).cloned());
+        }
+        // Saved in this same task, so this session's load is ordered after it.
+        if !self.sending.contains(&id) {
+            saves.extend(self.drafts.remove(&id));
+        }
         self.selected = Some(id);
         if !self.tabs.contains(&id) {
             self.tabs.push(id);
@@ -581,7 +598,7 @@ impl ReplayPage {
         let svc = self.backend.service();
         let ws = self.backend.server.workspace.clone();
         let fut = self.backend.call(async move {
-            if let Some((entry_id, raw, conn)) = save {
+            for (entry_id, raw, conn) in saves {
                 // Best effort: the draft is only a convenience over the sent attempts.
                 let _ = svc.update_replay_draft(entry_id, raw, conn).await;
             }
@@ -714,6 +731,7 @@ impl ReplayPage {
             let _ = fut.await;
             let _ = this.update(cx, |this, cx| {
                 this.tabs.retain(|t| *t != id);
+                this.drafts.remove(&id);
                 if this.selected == Some(id) {
                     this.clear_selection();
                     if let Some(next) = this.tabs.first().copied() {
@@ -776,8 +794,22 @@ impl ReplayPage {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
                 this.sending.remove(&session_id);
-                // The user may have moved to another session meanwhile: leave it alone.
+                // Edits kept while sending belong to the new active entry now.
+                if let (Ok((new_entry, ..)), Some(d)) = (&r, this.drafts.get_mut(&session_id)) {
+                    if d.0 == entry_id {
+                        d.0 = *new_entry;
+                    }
+                }
+                // The user may have moved to another session meanwhile: only save its
+                // held edits (kept in `drafts` too, so a reopen re-saves them first).
                 if this.selected != Some(session_id) {
+                    if let Some((id, raw, conn)) = this.drafts.get(&session_id).cloned() {
+                        let svc = this.backend.service();
+                        // `call` spawns the task; its result is not needed.
+                        drop(this.backend.call(async move {
+                            let _ = svc.update_replay_draft(id, raw, conn).await;
+                        }));
+                    }
                     cx.notify();
                     return;
                 }
@@ -829,7 +861,8 @@ impl ReplayPage {
         let Some(session_id) = self.selected else {
             return;
         };
-        if self.loading {
+        // A send in flight would move the active entry and clear the left one's draft.
+        if self.loading || self.sending.contains(&session_id) {
             return;
         }
         // Keep unsent edits of the attempt being left.
