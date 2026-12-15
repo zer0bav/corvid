@@ -1,6 +1,6 @@
 //! Saved AI conversations (chat and agent transcripts) in the current project.
 
-use corvid_store::{AiConversationRow, AiMessageRow};
+use corvid_store::{AiConversationRow, AiMessageRow, Project};
 use serde_json::{json, Value};
 
 use crate::agent::{AgentItem, ToolCall};
@@ -75,21 +75,8 @@ impl Service {
         content: &str,
         tool_calls: Option<&str>,
     ) -> Result<AiMessageRow> {
-        if !ROLES.contains(&role) {
-            return Err(Error::Invalid(format!(
-                "message role must be one of {}, not {role:?}",
-                ROLES.join(", ")
-            )));
-        }
-        if let Some(t) = tool_calls {
-            serde_json::from_str::<Value>(t)
-                .map_err(|e| Error::Invalid(format!("toolCalls is not JSON: {e}")))?;
-        }
-        self.project()
-            .await?
-            .append_ai_message(conversation_id, role, content, tool_calls)
-            .await?
-            .ok_or_else(|| Error::UnknownId(conversation_id.to_string()))
+        let p = self.project().await?;
+        append_message_in(&p, conversation_id, role, content, tool_calls).await
     }
 
     /// Persist one agent transcript item.
@@ -98,16 +85,58 @@ impl Service {
         conversation_id: i64,
         item: &AgentItem,
     ) -> Result<AiMessageRow> {
-        let (role, content, extra) = agent_item_to_row(item);
-        self.append_ai_message(conversation_id, role, &content, extra.as_deref())
-            .await
+        let p = self.project().await?;
+        agent_persist_in(&p, conversation_id, item).await
     }
 
     /// Rebuild an agent transcript from a saved conversation (system messages are skipped).
     pub async fn agent_transcript(&self, conversation_id: i64) -> Result<Vec<AgentItem>> {
-        let msgs = self.project().await?.ai_messages(conversation_id).await?;
-        Ok(msgs.iter().filter_map(agent_item_from_row).collect())
+        let p = self.project().await?;
+        agent_transcript_in(&p, conversation_id).await
     }
+}
+
+async fn append_message_in(
+    project: &Project,
+    conversation_id: i64,
+    role: &str,
+    content: &str,
+    tool_calls: Option<&str>,
+) -> Result<AiMessageRow> {
+    if !ROLES.contains(&role) {
+        return Err(Error::Invalid(format!(
+            "message role must be one of {}, not {role:?}",
+            ROLES.join(", ")
+        )));
+    }
+    if let Some(t) = tool_calls {
+        serde_json::from_str::<Value>(t)
+            .map_err(|e| Error::Invalid(format!("toolCalls is not JSON: {e}")))?;
+    }
+    project
+        .append_ai_message(conversation_id, role, content, tool_calls)
+        .await?
+        .ok_or_else(|| Error::UnknownId(conversation_id.to_string()))
+}
+
+/// Persist one agent transcript item into `project`, the project the conversation
+/// lives in (which may no longer be the open one).
+pub async fn agent_persist_in(
+    project: &Project,
+    conversation_id: i64,
+    item: &AgentItem,
+) -> Result<AiMessageRow> {
+    let (role, content, extra) = agent_item_to_row(item);
+    append_message_in(project, conversation_id, role, &content, extra.as_deref()).await
+}
+
+/// [`Service::agent_transcript`] for a given project.
+pub async fn agent_transcript_in(
+    project: &Project,
+    conversation_id: i64,
+) -> Result<Vec<AgentItem>> {
+    let msgs = project.ai_messages(conversation_id).await?;
+    Ok(msgs.iter().filter_map(agent_item_from_row).collect())
 }
 
 /// `(role, content, tool_calls JSON)` for an agent item.

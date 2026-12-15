@@ -53,7 +53,25 @@ pub async fn scope_guard(svc: &Service, host: &str, path: &str) -> Result<(), St
         return Ok(());
     }
     let scopes = active_scopes(svc, &cfg).await.map_err(e)?;
-    if scopes.is_empty() || scopes.iter().any(|s| scope::matches(s, host, path)) {
+    check_scope(&cfg, &scopes, host, path)
+}
+
+/// The scope decision for `host`/`path` given the resolved active scopes.
+fn check_scope(cfg: &AiConfig, scopes: &[Scope], host: &str, path: &str) -> Result<(), String> {
+    if cfg.allow_out_of_scope {
+        return Ok(());
+    }
+    if scopes.is_empty() {
+        if !cfg.scope_ids.is_empty() {
+            // Configured scopes were deleted: refuse rather than fall back to "no restriction".
+            return Err(format!(
+                "blocked: {host}{path} was not sent because the AI scope refers to scopes that no longer exist. \
+                 The operator can pick existing scopes in the AI settings."
+            ));
+        }
+        return Ok(());
+    }
+    if scopes.iter().any(|s| scope::matches(s, host, path)) {
         return Ok(());
     }
     let names: Vec<&str> = scopes.iter().map(|s| s.name.as_str()).collect();
@@ -692,5 +710,28 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(n, names.len());
+    }
+
+    #[test]
+    fn scope_check_refuses_when_configured_scopes_are_gone() {
+        let scope = Scope {
+            name: "app".into(),
+            allowlist: vec!["app.example.com".into()],
+            denylist: vec![],
+        };
+        let mut cfg = AiConfig::default();
+        // No scopes at all and none configured: no restriction.
+        assert!(check_scope(&cfg, &[], "x.test", "/").is_ok());
+        // Configured ids that no longer exist: refused.
+        cfg.scope_ids = vec![42];
+        let err = check_scope(&cfg, &[], "x.test", "/").unwrap_err();
+        assert!(err.contains("no longer exist"));
+        // Existing configured scope: matched normally.
+        let scopes = [scope];
+        assert!(check_scope(&cfg, &scopes, "app.example.com", "/").is_ok());
+        assert!(check_scope(&cfg, &scopes, "other.test", "/").is_err());
+        // Out-of-scope allowed overrides everything.
+        cfg.allow_out_of_scope = true;
+        assert!(check_scope(&cfg, &[], "x.test", "/").is_ok());
     }
 }

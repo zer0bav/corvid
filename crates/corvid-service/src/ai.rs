@@ -34,7 +34,7 @@ fn default_retries() -> u32 {
     3
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct AiConfig {
     pub enabled: bool,
     /// `openai` (OpenAI-compatible chat/completions), `ollama` (same API, local, no key)
@@ -68,6 +68,33 @@ pub struct AiConfig {
     /// Retries on 429, 5xx and connection errors.
     #[serde(default = "default_retries")]
     pub max_retries: u32,
+}
+
+/// Never prints the API key.
+impl std::fmt::Debug for AiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let key = if self.api_key.is_empty() {
+            "<none>"
+        } else {
+            "<redacted>"
+        };
+        f.debug_struct("AiConfig")
+            .field("enabled", &self.enabled)
+            .field("provider", &self.provider)
+            .field("base_url", &self.base_url)
+            .field("api_key", &key)
+            .field("model", &self.model)
+            .field("max_tokens", &self.max_tokens)
+            .field("temperature", &self.temperature)
+            .field("system_prompt", &self.system_prompt)
+            .field("allow_out_of_scope", &self.allow_out_of_scope)
+            .field("scope_ids", &self.scope_ids)
+            .field("redact_secrets", &self.redact_secrets)
+            .field("use_upstream_proxy", &self.use_upstream_proxy)
+            .field("context_budget", &self.context_budget)
+            .field("max_retries", &self.max_retries)
+            .finish()
+    }
 }
 
 impl Default for AiConfig {
@@ -218,6 +245,29 @@ impl AiMessage {
     }
 }
 
+/// Add a call's token counts to `project`'s totals (ignored without a project).
+pub(crate) async fn record_usage_in(
+    project: Option<&corvid_store::Project>,
+    cfg: &AiConfig,
+    usage: Usage,
+) {
+    if usage.is_empty() {
+        return;
+    }
+    let Some(p) = project else { return };
+    if let Err(e) = p
+        .add_ai_usage(
+            &cfg.provider,
+            &cfg.model,
+            usage.prompt_tokens,
+            usage.completion_tokens,
+        )
+        .await
+    {
+        tracing::warn!("cannot record AI usage: {e}");
+    }
+}
+
 /// Token counts reported by the provider for one call.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
@@ -309,6 +359,8 @@ impl Service {
         timeout: Duration,
     ) -> Result<Value> {
         let route = self.ai_route(cfg);
+        // Usage goes to the project open when the call started.
+        let project = self.workspace.current().await;
         let bytes = serde_json::to_vec(body).unwrap_or_default();
         let v = tokio::time::timeout(
             timeout,
@@ -326,28 +378,14 @@ impl Service {
         if let Some(msg) = v.pointer("/error/message").and_then(Value::as_str) {
             return Err(Error::Upstream(format!("AI error: {msg}")));
         }
-        self.record_ai_usage(cfg, Usage::parse(&v)).await;
+        record_usage_in(project.as_deref(), cfg, Usage::parse(&v)).await;
         Ok(v)
     }
 
     /// Add a call's token counts to the current project's totals (ignored without a project).
     pub async fn record_ai_usage(&self, cfg: &AiConfig, usage: Usage) {
-        if usage.is_empty() {
-            return;
-        }
-        if let Ok(p) = self.project().await {
-            if let Err(e) = p
-                .add_ai_usage(
-                    &cfg.provider,
-                    &cfg.model,
-                    usage.prompt_tokens,
-                    usage.completion_tokens,
-                )
-                .await
-            {
-                tracing::warn!("cannot record AI usage: {e}");
-            }
-        }
+        let project = self.workspace.current().await;
+        record_usage_in(project.as_deref(), cfg, usage).await;
     }
 
     /// Token usage of the current project, per model and in total.
@@ -907,6 +945,16 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn debug_hides_api_key() {
+        let mut cfg = AiConfig::default();
+        assert!(format!("{cfg:?}").contains("<none>"));
+        cfg.api_key = "sk-secret-123".into();
+        let d = format!("{cfg:?}");
+        assert!(!d.contains("sk-secret-123"));
+        assert!(d.contains("<redacted>"));
+    }
 
     #[test]
     fn base_url_parsing() {
