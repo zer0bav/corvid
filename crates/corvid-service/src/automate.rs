@@ -423,6 +423,9 @@ impl Service {
             .await?
             .ok_or_else(|| Error::UnknownId(session_id.to_string()))?
             .data;
+        if self.automate.results(session_id).is_some_and(|r| r.running) {
+            return Err(Error::Invalid("this attack is already running".into()));
+        }
         let tuples = plan(&config)?;
         self.automate.set_total(session_id, tuples.len());
         let task = self.tasks.start(
@@ -442,14 +445,17 @@ impl Service {
             .grep
             .as_deref()
             .and_then(|r| regex::bytes::Regex::new(r).ok());
+        // Built before spawning and moved in, so the run is marked finished even
+        // when the task is aborted before its first poll.
+        let guard = RunGuard {
+            svc: svc.clone(),
+            session_id,
+            task_id: task.id,
+        };
         let handle = tokio::spawn(async move {
             // Declared before the JoinSet so it drops last: on cancel the in-flight
             // sends are aborted first, then the run is marked finished.
-            let _guard = RunGuard {
-                svc: svc.clone(),
-                session_id,
-                task_id: task.id,
-            };
+            let _guard = guard;
             let settings = crate::ReplaySettings {
                 update_content_length: true,
                 connection_close: true,

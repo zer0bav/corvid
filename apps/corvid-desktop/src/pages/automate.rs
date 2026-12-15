@@ -261,9 +261,9 @@ pub struct AutomatePage {
     tls: bool,
     mode: Mode,
     results: Option<AutomateResults>,
-    planned: Option<usize>,
+    planned: Option<(i64, usize)>,
     /// A start request is on its way to the backend (blocks a second Start).
-    starting: bool,
+    starting: Option<i64>,
     load: Option<Load>,
     error: Option<SharedString>,
     // Results table.
@@ -319,7 +319,7 @@ impl AutomatePage {
             mode: Mode::Sniper,
             results: None,
             planned: None,
-            starting: false,
+            starting: None,
             load: None,
             error: None,
         };
@@ -403,7 +403,7 @@ impl AutomatePage {
     }
 
     fn is_running(&self) -> bool {
-        self.starting
+        (self.starting.is_some() && self.starting == self.selected)
             || self.results.as_ref().is_some_and(|r| r.running)
             || self.running_task().is_some()
     }
@@ -464,7 +464,22 @@ impl AutomatePage {
         }
     }
 
+    /// Keep one draft per needed set and the current set in range, as
+    /// positions are added or removed in the template.
+    fn sync_sets(&mut self, cx: &Context<Self>) {
+        let needed = self.sets_needed(cx);
+        while self.sets.len() < needed {
+            self.sets.push(SetDraft::default());
+        }
+        if self.cur_set >= needed {
+            self.stash_set(cx);
+            self.cur_set = needed - 1;
+            self.load_set = true;
+        }
+    }
+
     fn switch_set(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.sync_sets(cx);
         self.stash_set(cx);
         self.cur_set = i.min(self.sets.len().saturating_sub(1));
         self.load_set = true;
@@ -485,6 +500,7 @@ impl AutomatePage {
     }
 
     fn gather(&mut self, cx: &Context<Self>) -> AutomateConfig {
+        self.sync_sets(cx);
         self.stash_set(cx);
         let host = self.host.read(cx).value().trim().to_string();
         let port: u16 = self
@@ -636,17 +652,19 @@ impl AutomatePage {
         });
         if run {
             self.picked = None;
-            self.starting = true;
+            self.starting = Some(id);
         }
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
-                if run {
-                    this.starting = false;
+                if run && this.starting == Some(id) {
+                    this.starting = None;
                 }
+                // The user may have opened another attack meanwhile.
                 match r {
-                    Ok(n) => this.planned = Some(n),
-                    Err(e) => this.error = Some(e.into()),
+                    Ok(n) => this.planned = Some((id, n)),
+                    Err(e) if this.selected == Some(id) => this.error = Some(e.into()),
+                    Err(_) => {}
                 }
                 this.refresh_results(cx);
             });
@@ -798,6 +816,7 @@ impl AutomatePage {
 
     fn pick(&mut self, e: &AutomateEntry, cx: &mut Context<Self>) {
         self.picked = Some(e.index);
+        let (session, index) = (self.selected, e.index);
         let Some(request_id) = e.request_id else {
             self.req_detail.update(cx, |d, cx| d.clear(cx));
             self.resp_detail.update(cx, |d, cx| d.clear(cx));
@@ -820,6 +839,9 @@ impl AutomatePage {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
+                if this.selected != session || this.picked != Some(index) {
+                    return;
+                }
                 this.req_detail
                     .update(cx, |d, cx| d.set_message(req, Some(request_id), cx));
                 this.resp_detail.update(cx, |d, cx| match resp {
@@ -1298,8 +1320,8 @@ impl AutomatePage {
             }
         } else {
             match self.planned {
-                Some(n) => format!("{n} requests planned"),
-                None => String::new(),
+                Some((sid, n)) if Some(sid) == self.selected => format!("{n} requests planned"),
+                _ => String::new(),
             }
         };
         let top = ui::toolbar()
@@ -1473,6 +1495,9 @@ impl AutomatePage {
 
 impl Render for AutomatePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.load.is_none() {
+            self.sync_sets(cx);
+        }
         self.apply_load(window, cx);
         // Below this width the request/response pane goes under the table.
         let wide = window.viewport_size().width > px(1400.);
