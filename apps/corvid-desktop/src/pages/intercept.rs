@@ -30,6 +30,9 @@ pub struct InterceptPage {
     filter: Entity<InputState>,
     /// Filter text to push into the input at the next render.
     filter_load: Option<String>,
+    /// The saved filter as last pushed into the input; the input is only overwritten
+    /// when the saved value changes, so unsaved typing survives other option changes.
+    filter_saved: Option<String>,
     flash: Option<SharedString>,
     /// The page's focus, for the F / D / R keys outside the editor.
     focus: FocusHandle,
@@ -50,6 +53,11 @@ enum Toggle {
 }
 
 impl InterceptPage {
+    /// The page's focus, so the F / D / R keys work as soon as the page is shown.
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
     /// The hold-filter box, for `/`.
     pub fn search_input(&self) -> Entity<InputState> {
         self.filter.clone()
@@ -119,6 +127,7 @@ impl InterceptPage {
             load: None,
             filter,
             filter_load: None,
+            filter_saved: None,
             flash: None,
             focus: cx.focus_handle(),
             scope_id: None,
@@ -165,9 +174,7 @@ impl InterceptPage {
         cx.notify();
         let svc = self.backend.service();
         let fut = self.backend.call(async move {
-            let mut o = svc.intercept_options().await.map_err(|e| e.to_string())?;
-            o.scope_id = scope_id;
-            svc.set_intercept_options(o)
+            svc.update_intercept_options(|o| o.scope_id = scope_id)
                 .await
                 .map_err(|e| e.to_string())
         });
@@ -254,7 +261,11 @@ impl InterceptPage {
                         if o.scope_id.is_some() {
                             this.last_scope = o.scope_id;
                         }
-                        this.filter_load = Some(o.request_filter.unwrap_or_default());
+                        let saved = o.request_filter.unwrap_or_default();
+                        if this.filter_saved.as_ref() != Some(&saved) {
+                            this.filter_saved = Some(saved.clone());
+                            this.filter_load = Some(saved);
+                        }
                     }
                     cx.notify();
                 });
@@ -307,17 +318,22 @@ impl InterceptPage {
     }
 
     fn set_enabled(&mut self, which: Toggle, value: bool, cx: &mut Context<Self>) {
+        // Show the change at once, so a quick second click toggles from the new state.
+        match which {
+            Toggle::Requests => self.req_enabled = value,
+            Toggle::Responses => self.resp_enabled = value,
+            Toggle::WebSockets => self.ws_enabled = value,
+        }
+        cx.notify();
         let svc = self.backend.service();
         let fut = self.backend.call(async move {
-            let mut o = svc.intercept_options().await.map_err(|e| e.to_string())?;
-            match which {
+            svc.update_intercept_options(|o| match which {
                 Toggle::Requests => o.request_enabled = value,
                 Toggle::Responses => o.response_enabled = value,
                 Toggle::WebSockets => o.ws_enabled = value,
-            }
-            svc.set_intercept_options(o)
-                .await
-                .map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())
         });
         cx.spawn(async move |this, cx| {
             let _ = fut.await;
@@ -365,11 +381,12 @@ impl InterceptPage {
     }
 
     fn save_filter(&mut self, q: String, cx: &mut Context<Self>) {
+        // The input already shows `q`: don't push it back (and over later typing)
+        // when the change event arrives.
+        let previous = self.filter_saved.replace(q.clone());
         let svc = self.backend.service();
         let fut = self.backend.call(async move {
-            let mut o = svc.intercept_options().await.map_err(|e| e.to_string())?;
-            o.request_filter = (!q.is_empty()).then_some(q);
-            svc.set_intercept_options(o)
+            svc.update_intercept_options(|o| o.request_filter = (!q.is_empty()).then_some(q))
                 .await
                 .map_err(|e| e.to_string())
         });
@@ -378,7 +395,10 @@ impl InterceptPage {
             let _ = this.update(cx, |this, cx| {
                 this.flash = Some(match r {
                     Ok(_) => "Filter saved".into(),
-                    Err(e) => format!("Filter not saved: {e}").into(),
+                    Err(e) => {
+                        this.filter_saved = previous;
+                        format!("Filter not saved: {e}").into()
+                    }
                 });
                 cx.notify();
             });
@@ -395,12 +415,12 @@ impl InterceptPage {
         self.refresh_queue(cx);
     }
 
-    fn drop_all(&mut self, cx: &mut Context<Self>) {
+    /// Drop the messages `ids`: those listed when "Drop all" was confirmed for.
+    fn drop_all(&mut self, ids: &[u64], cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        for p in &self.items {
-            svc.drop_intercept(p.id);
+        for id in ids {
+            svc.drop_intercept(*id);
         }
-        self.selected = None;
         self.refresh_queue(cx);
     }
 
@@ -610,6 +630,7 @@ impl Render for InterceptPage {
         let weak = cx.entity().downgrade();
         let scopes = self.scopes.clone();
         let current_scope = self.scope_id;
+        let held_ids: Vec<u64> = self.items.iter().map(|p| p.id).collect();
         let scope_picker = Button::new("scope-pick")
             .label(SharedString::from(
                 scope_name.unwrap_or_else(|| "Pick scope".into()),
@@ -679,7 +700,8 @@ impl Render for InterceptPage {
                     .child(ui::tag(format!("{n} held"), c(if n > 0 { theme::ACCENT } else { theme::FG_DIM })))
                     .child(Button::new("fwd-all").icon(IconName::ChevronsRight).label("Forward all").small().ghost().disabled(n == 0).on_click(cx.listener(|this, _, _, cx| this.forward_all(cx))))
                     .child(Button::new("drop-all").icon(IconName::Ban).label("Drop all").small().ghost().disabled(n == 0).on_click(cx.listener(move |_, _, window, cx| {
-                        ui::confirm(window, cx, "Drop all held messages?", format!("{n} held message(s) will be dropped and never reach the server or the client."), "Drop all", |this, _, cx| this.drop_all(cx));
+                        let ids = held_ids.clone();
+                        ui::confirm(window, cx, "Drop all held messages?", format!("{} held message(s) will be dropped and never reach the server or the client.", ids.len()), "Drop all", move |this, _, cx| this.drop_all(&ids, cx));
                     }))),
             )
             .child(

@@ -199,6 +199,8 @@ pub struct CorvidApp {
     notices_open: bool,
     /// The page last written to `ui_state.json`.
     saved_page: Page,
+    /// The page whose own focus was last set up, so page hotkeys work without a click.
+    focused_page: Option<Page>,
 }
 
 /// All pages in sidebar order, for the command palette.
@@ -356,6 +358,7 @@ impl CorvidApp {
             unread: 0,
             notices_open: false,
             saved_page: page,
+            focused_page: None,
         };
         this.refresh_project(cx);
         this.count_traffic(cx);
@@ -571,6 +574,19 @@ impl CorvidApp {
         let collapsed = self.sidebar_collapsed;
         ui_state::update(cx, |s| s.sidebar_collapsed = collapsed);
         cx.notify();
+    }
+
+    /// Focus a newly shown page that has its own hotkeys (Intercept F/D/R, Sitemap
+    /// arrows), unless something inside it is focused already.
+    fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = match self.page {
+            Page::Intercept => self.intercept.read(cx).focus_handle(),
+            Page::Sitemap => self.sitemap.read(cx).focus_handle(),
+            _ => return,
+        };
+        if !handle.contains_focused(window, cx) {
+            window.focus(&handle, cx);
+        }
     }
 
     /// `/`: focus the current page's search or filter box, if it has one.
@@ -1768,7 +1784,11 @@ fn compact(n: i64) -> String {
 }
 
 impl Render for CorvidApp {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.focused_page != Some(self.page) && !self.palette_open {
+            self.focused_page = Some(self.page);
+            self.focus_page(window, cx);
+        }
         if self.page != self.saved_page {
             self.saved_page = self.page;
             let key = format!("{:?}", self.page);

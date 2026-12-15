@@ -2,6 +2,8 @@
 //! collections, with session tabs, environment variables and a response diff
 //! against the previous attempt.
 
+use std::collections::HashSet;
+
 use corvid_service::model::{Connection, ReplaySession};
 use corvid_service::replay::RequestSource;
 use corvid_store::Stored;
@@ -36,7 +38,10 @@ struct Attempt {
 
 /// A snapshot to push into the editors on the next render (which has a window).
 struct Load {
+    entry_id: i64,
     raw: String,
+    /// When the request is shown abbreviated: (shown text, real bytes).
+    original: Option<(String, Vec<u8>)>,
     host: String,
     port: String,
     tls: bool,
@@ -44,6 +49,18 @@ struct Load {
     /// The response of the closest earlier attempt that got one.
     prev_resp: Option<Vec<u8>>,
 }
+
+/// What the editors held when an entry was last loaded or sent, to spot unsent edits.
+struct Loaded {
+    entry_id: i64,
+    raw: String,
+    host: String,
+    port: String,
+    tls: bool,
+}
+
+/// An unsent edit to persist as an entry's draft.
+type DraftSave = (i64, Vec<u8>, Connection);
 
 /// What an inline rename edits.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -78,7 +95,12 @@ pub struct ReplayPage {
     host: Entity<InputState>,
     port: Entity<InputState>,
     load: Option<Load>,
-    sending: bool,
+    /// The entry the editors currently show, as loaded.
+    loaded: Option<Loaded>,
+    /// The selected session is still loading; sending is disabled until it is.
+    loading: bool,
+    /// Sessions with a send in flight.
+    sending: HashSet<i64>,
     error: Option<SharedString>,
     attempts: Vec<Attempt>,
     collections: Vec<(i64, String)>,
@@ -149,7 +171,9 @@ impl ReplayPage {
             host,
             port,
             load: None,
-            sending: false,
+            loaded: None,
+            loading: false,
+            sending: HashSet::new(),
             error: None,
             attempts: Vec::new(),
             collections: Vec::new(),
@@ -223,6 +247,9 @@ impl ReplayPage {
         self.active_entry = None;
         self.active_request = None;
         self.req_original = None;
+        self.load = None;
+        self.loaded = None;
+        self.loading = false;
         self.attempts.clear();
         self.cur_resp.clear();
         self.prev_resp = None;
@@ -496,15 +523,68 @@ impl ReplayPage {
         .detach();
     }
 
+    /// The request and connection as currently in the editors.
+    fn editor_request(&self, cx: &App) -> (String, Vec<u8>, Connection) {
+        let text = self.req.read(cx).value().to_string();
+        let raw = match &self.req_original {
+            Some((shown, bytes)) if *shown == text => bytes.clone(),
+            Some((_, bytes)) => corvid_core::http::splice_edited_head(&text, bytes),
+            None => text.clone().into_bytes(),
+        };
+        let host = self.host.read(cx).value().trim().to_string();
+        let port: u16 = self
+            .port
+            .read(cx)
+            .value()
+            .trim()
+            .parse()
+            .unwrap_or(if self.tls { 443 } else { 80 });
+        let conn = Connection {
+            host,
+            port,
+            is_tls: self.tls,
+            sni: None,
+        };
+        (text, raw, conn)
+    }
+
+    /// Take the unsent edits in the editors, if any, to save as the shown entry's draft.
+    fn take_unsent_edits(&mut self, cx: &App) -> Option<DraftSave> {
+        let loaded = self.loaded.take()?;
+        let edited = *self.req.read(cx).value() != *loaded.raw
+            || *self.host.read(cx).value() != *loaded.host
+            || *self.port.read(cx).value() != *loaded.port
+            || self.tls != loaded.tls;
+        if !edited {
+            return None;
+        }
+        let (_, raw, conn) = self.editor_request(cx);
+        Some((loaded.entry_id, raw, conn))
+    }
+
     fn open(&mut self, id: i64, cx: &mut Context<Self>) {
+        // Keep unsent edits of the entry being left, then drop its state so nothing
+        // (e.g. Ctrl+Enter) acts on it while the new session loads.
+        let save = self.take_unsent_edits(cx);
         self.selected = Some(id);
         if !self.tabs.contains(&id) {
             self.tabs.push(id);
         }
         self.flash = None;
+        self.active_entry = None;
+        self.active_request = None;
+        self.req_original = None;
+        self.load = None;
+        self.attempts.clear();
+        self.error = None;
+        self.loading = true;
         let svc = self.backend.service();
         let ws = self.backend.server.workspace.clone();
         let fut = self.backend.call(async move {
+            if let Some((entry_id, raw, conn)) = save {
+                // Best effort: the draft is only a convenience over the sent attempts.
+                let _ = svc.update_replay_draft(entry_id, raw, conn).await;
+            }
             let session = svc.replay_session(id).await.ok().flatten()?;
             let entry_id = session.active_entry?;
             let entry = svc.replay_entry(entry_id).await.ok().flatten()?;
@@ -579,21 +659,27 @@ impl ReplayPage {
                 if this.selected != Some(id) {
                     return;
                 }
-                if let Some(o) = got {
-                    this.req_original = o.original;
-                    this.attempts = o.attempts;
-                    this.active_entry = Some(o.entry_id);
-                    this.active_request = o.request_id;
-                    this.tls = o.conn.is_tls;
-                    this.error = o.error.map(Into::into);
-                    this.load = Some(Load {
-                        raw: o.raw,
-                        host: o.conn.host,
-                        port: o.conn.port.to_string(),
-                        tls: o.conn.is_tls,
-                        resp: o.resp.unwrap_or_default(),
-                        prev_resp: o.prev_resp,
-                    });
+                this.loading = false;
+                match got {
+                    Some(o) => {
+                        this.attempts = o.attempts;
+                        this.active_entry = Some(o.entry_id);
+                        this.active_request = o.request_id;
+                        this.error = o.error.map(Into::into);
+                        this.load = Some(Load {
+                            entry_id: o.entry_id,
+                            raw: o.raw,
+                            original: o.original,
+                            host: o.conn.host,
+                            port: o.conn.port.to_string(),
+                            tls: o.conn.is_tls,
+                            resp: o.resp.unwrap_or_default(),
+                            prev_resp: o.prev_resp,
+                        });
+                    }
+                    None => {
+                        this.error = Some("Could not load this Replay session".into());
+                    }
                 }
                 cx.notify();
             });
@@ -644,32 +730,21 @@ impl ReplayPage {
         let (Some(session_id), Some(entry_id)) = (self.selected, self.active_entry) else {
             return;
         };
-        if self.sending {
+        if self.loading || self.sending.contains(&session_id) {
             return;
         }
-        let text = self.req.read(cx).value().to_string();
-        let raw = match &self.req_original {
-            Some((shown, bytes)) if *shown == text => bytes.clone(),
-            Some((_, bytes)) => corvid_core::http::splice_edited_head(&text, bytes),
-            None => text.into_bytes(),
-        };
-        let host = self.host.read(cx).value().trim().to_string();
-        let port: u16 = self
-            .port
-            .read(cx)
-            .value()
-            .trim()
-            .parse()
-            .unwrap_or(if self.tls { 443 } else { 80 });
-        let conn = Connection {
-            host,
-            port,
-            is_tls: self.tls,
-            sni: None,
-        };
+        let (text, raw, conn) = self.editor_request(cx);
+        // What is sent is persisted below, so it no longer counts as an unsent edit.
+        self.loaded = Some(Loaded {
+            entry_id,
+            raw: text,
+            host: self.host.read(cx).value().to_string(),
+            port: self.port.read(cx).value().to_string(),
+            tls: self.tls,
+        });
         let svc = self.backend.service();
         let ws = self.backend.server.workspace.clone();
-        self.sending = true;
+        self.sending.insert(session_id);
         self.error = None;
         cx.notify();
         let fut = self.backend.call(async move {
@@ -700,9 +775,18 @@ impl ReplayPage {
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
-                this.sending = false;
+                this.sending.remove(&session_id);
+                // The user may have moved to another session meanwhile: leave it alone.
+                if this.selected != Some(session_id) {
+                    cx.notify();
+                    return;
+                }
                 match r {
-                    Ok((_entry_id, _raw, _conn, _resp, err)) => {
+                    Ok((new_entry, _raw, _conn, _resp, err)) => {
+                        // Edits typed while sending go to the new active entry.
+                        if let Some(l) = this.loaded.as_mut().filter(|l| l.entry_id == entry_id) {
+                            l.entry_id = new_entry;
+                        }
                         // Re-read the session: new active entry, attempts and response.
                         this.open(session_id, cx);
                         this.error = err.map(Into::into);
@@ -718,6 +802,14 @@ impl ReplayPage {
     fn apply_load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(load) = self.load.take() else { return };
         self.tls = load.tls;
+        self.req_original = load.original;
+        self.loaded = Some(Loaded {
+            entry_id: load.entry_id,
+            raw: load.raw.clone(),
+            host: load.host.clone(),
+            port: load.port.clone(),
+            tls: load.tls,
+        });
         self.req
             .update(cx, |e, cx| e.set_value(load.raw, window, cx));
         self.cur_resp = load.resp.clone();
@@ -737,8 +829,16 @@ impl ReplayPage {
         let Some(session_id) = self.selected else {
             return;
         };
+        if self.loading {
+            return;
+        }
+        // Keep unsent edits of the attempt being left.
+        let save = self.take_unsent_edits(cx);
         let svc = self.backend.service();
         let fut = self.backend.call(async move {
+            if let Some((id, raw, conn)) = save {
+                let _ = svc.update_replay_draft(id, raw, conn).await;
+            }
             svc.set_active_replay_entry(session_id, entry_id)
                 .await
                 .map_err(|e| e.to_string())
@@ -1163,7 +1263,8 @@ impl ReplayPage {
             .into_any_element();
         }
         let tls = self.tls;
-        let sending = self.sending;
+        let sending = self.selected.is_some_and(|id| self.sending.contains(&id));
+        let can_send = !sending && !self.loading && self.active_entry.is_some();
         let current = self
             .attempts
             .iter()
@@ -1293,7 +1394,7 @@ impl ReplayPage {
                             .small()
                             .primary()
                             .loading(sending)
-                            .disabled(sending)
+                            .disabled(!can_send)
                             .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
                     )
                     .child(ui::kbd("Ctrl ↵")),
