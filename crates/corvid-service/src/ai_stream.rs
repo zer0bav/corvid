@@ -396,6 +396,7 @@ pub(crate) async fn run_stream(
     route: Option<&corvid_proxy::ProxyRoute>,
     msgs: &[AiMessage],
     tx: &mpsc::UnboundedSender<AiStreamEvent>,
+    partial: &mut Usage,
 ) -> Result<(String, Usage)> {
     let (path, body, headers) = stream_request(cfg, msgs);
     let bytes = serde_json::to_vec(&body).unwrap_or_default();
@@ -474,9 +475,10 @@ pub(crate) async fn run_stream(
         .await?;
         let v: Value = serde_json::from_slice(&all)
             .map_err(|e| Error::Upstream(format!("AI returned invalid JSON: {e}")))?;
+        *partial = Usage::parse(&v);
         let text = ai::extract_reply(cfg, &v)?;
         let _ = tx.send(AiStreamEvent::Delta(text.clone()));
-        return Ok((text, Usage::parse(&v)));
+        return Ok((text, *partial));
     }
 
     let mut parser = SseParser::default();
@@ -490,6 +492,7 @@ pub(crate) async fn run_stream(
                 }
             }
         }
+        *partial = state.usage;
         !(state.done || state.error.is_some() || closed)
     })
     .await?;
@@ -498,6 +501,7 @@ pub(crate) async fn run_stream(
             let _ = tx.send(AiStreamEvent::Delta(d));
         }
     }
+    *partial = state.usage;
     if let Some(e) = state.error {
         return Err(Error::Upstream(format!("AI error: {e}")));
     }
@@ -518,27 +522,23 @@ impl Service {
         Self::ai_ready(&cfg)?;
         let msgs = ai::prepare_messages(&cfg, messages);
         let route = self.ai_route(&cfg);
-        let workspace = self.workspace.clone();
+        // Usage goes to the project open when the stream started.
+        let project = self.workspace.current().await;
         let (tx, rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
-            let fut = run_stream(&cfg, route.as_deref(), &msgs, &tx);
+            // Filled as usage arrives, so a stop, error or timeout still records it.
+            let mut partial = Usage::default();
+            let fut = run_stream(&cfg, route.as_deref(), &msgs, &tx, &mut partial);
             let r = tokio::time::timeout(std::time::Duration::from_secs(600), fut)
                 .await
                 .unwrap_or_else(|_| Err(Error::Upstream("AI stream timed out".into())));
+            let usage = match &r {
+                Ok((_, usage)) => *usage,
+                Err(_) => partial,
+            };
+            ai::record_usage_in(project.as_deref(), &cfg, usage).await;
             match r {
                 Ok((text, usage)) => {
-                    if !usage.is_empty() {
-                        if let Some(p) = workspace.current().await {
-                            let _ = p
-                                .add_ai_usage(
-                                    &cfg.provider,
-                                    &cfg.model,
-                                    usage.prompt_tokens,
-                                    usage.completion_tokens,
-                                )
-                                .await;
-                        }
-                    }
                     let _ = tx.send(AiStreamEvent::Done { text, usage });
                 }
                 Err(e) => {
@@ -710,12 +710,14 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
                 ..Default::default()
             };
             let (tx, mut rx) = mpsc::unbounded_channel();
-            let (text, usage) = run_stream(&cfg, None, &[AiMessage::user("hi")], &tx)
+            let mut partial = Usage::default();
+            let (text, usage) = run_stream(&cfg, None, &[AiMessage::user("hi")], &tx, &mut partial)
                 .await
                 .unwrap();
             drop(tx);
             assert_eq!(text, want, "{provider}");
             assert!(!usage.is_empty());
+            assert_eq!(partial, usage, "{provider}");
             let mut streamed = String::new();
             while let Some(AiStreamEvent::Delta(d)) = rx.recv().await {
                 streamed.push_str(&d);
