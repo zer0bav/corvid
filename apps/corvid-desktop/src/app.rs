@@ -85,7 +85,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl Shift X", "Copy the selected request as cURL"),
     (
         "Ctrl ↵ · Ctrl Space",
-        "Send in Replay · Ctrl ↵ forwards in Intercept",
+        "Send in Replay · start in Automate · Ctrl ↵ forwards in Intercept",
     ),
     (
         "F · D · R",
