@@ -412,7 +412,9 @@ impl AssistantPage {
         let redact = self.redact_secrets;
         v_flex()
             .id("ai-config")
-            .max_h(px(560.))
+            // At most half the page, so the chat stays usable in small windows.
+            .max_h(relative(0.5))
+            .flex_shrink_0()
             .overflow_y_scroll()
             .m_3()
             .p_4()
@@ -486,7 +488,8 @@ impl AssistantPage {
             .child(
                 h_flex()
                     .gap_3()
-                    .child(field("API key", &self.api_key, None))
+                    .flex_wrap()
+                    .child(field("API key", &self.api_key, None).min_w(px(220.)))
                     .child(field("Max tokens", &self.max_tokens, Some(110.)))
                     .child(field("Temperature", &self.temperature, Some(110.)))
                     .child(field("Context budget (tokens)", &self.context_budget, Some(170.)))

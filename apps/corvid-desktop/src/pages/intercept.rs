@@ -663,7 +663,12 @@ impl Render for InterceptPage {
             .on_action(cx.listener(|this, _: &InterceptForward, _, cx| this.forward(cx)))
             .on_action(cx.listener(|this, _: &InterceptDrop, _, cx| this.drop_one(cx)))
             .child(
+                // Wraps onto a second line in narrow windows instead of clipping.
                 ui::toolbar()
+                    .h_auto()
+                    .min_h(px(theme::H_TOOLBAR))
+                    .py_1()
+                    .flex_wrap()
                     .child(
                         h_flex()
                             .id("run")
