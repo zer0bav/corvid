@@ -53,6 +53,8 @@ type Waiting = (u64, Vec<(Pending, Option<oneshot::Sender<Decision>>)>);
 #[derive(Default)]
 pub struct Queue {
     inner: Mutex<Waiting>,
+    /// Serialises read-modify-writes of the intercept options.
+    options_lock: tokio::sync::Mutex<()>,
 }
 
 impl Queue {
@@ -144,6 +146,23 @@ impl Service {
     }
 
     pub async fn set_intercept_options(&self, o: InterceptOptions) -> Result<InterceptOptions> {
+        let _guard = self.intercept.options_lock.lock().await;
+        self.save_intercept_options(o).await
+    }
+
+    /// Change the intercept options with `f` and save them. Updates are serialised,
+    /// so concurrent changes to different fields do not revert each other.
+    pub async fn update_intercept_options(
+        &self,
+        f: impl FnOnce(&mut InterceptOptions) + Send,
+    ) -> Result<InterceptOptions> {
+        let _guard = self.intercept.options_lock.lock().await;
+        let mut o = self.intercept_options().await?;
+        f(&mut o);
+        self.save_intercept_options(o).await
+    }
+
+    async fn save_intercept_options(&self, o: InterceptOptions) -> Result<InterceptOptions> {
         for f in [&o.request_filter, &o.response_filter]
             .into_iter()
             .flatten()

@@ -140,7 +140,9 @@ impl Service {
                             tool: t.name,
                             description: t.description,
                             schema: t.schema,
-                            read_only: t.read_only,
+                            // A third-party server's readOnlyHint is self-declared and
+                            // untrusted: its tools always need the operator's approval.
+                            read_only: false,
                         });
                     }
                 }
@@ -206,6 +208,7 @@ impl Service {
             return "Scope enforcement is off: the operator allowed out-of-scope targets. Still only test hosts they intend.".into();
         }
         match crate::tools::active_scopes(self, cfg).await {
+            Ok(scopes) if scopes.is_empty() && !cfg.scope_ids.is_empty() => "The AI scope refers to scopes that no longer exist, so traffic tools are refused until the operator picks existing scopes.".into(),
             Ok(scopes) if scopes.is_empty() => "No scope is configured for this project; ask the operator before testing hosts they have not mentioned.".into(),
             Ok(scopes) => {
                 let parts: Vec<String> = scopes

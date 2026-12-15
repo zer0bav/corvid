@@ -25,6 +25,8 @@ pub struct SitemapPage {
     children: HashMap<String, Vec<Entry>>,
     expanded: HashSet<String>,
     selected: Option<String>,
+    /// The request shown in the detail panes: the selected node's, if it has one.
+    shown_request: Option<i64>,
     req_detail: Entity<MessageDetail>,
     resp_detail: Entity<MessageDetail>,
     /// Filters the loaded tree by label, host or path.
@@ -34,6 +36,11 @@ pub struct SitemapPage {
     /// Scopes, for "Add host to scope" in the context menu: (id, name).
     scopes: Vec<(i64, String)>,
     flash: Option<SharedString>,
+    /// Bumped when the project changes, so late results for the old one are dropped.
+    generation: u64,
+    /// A root reload is in flight; `reload_again` queues one more after it.
+    reloading: bool,
+    reload_again: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -57,12 +64,16 @@ impl SitemapPage {
             children: HashMap::new(),
             expanded: HashSet::new(),
             selected: None,
+            shown_request: None,
             req_detail,
             resp_detail,
             filter,
             focus: cx.focus_handle(),
             scopes: Vec::new(),
             flash: None,
+            generation: 0,
+            reloading: false,
+            reload_again: false,
             _subs: vec![filter_sub],
         };
         this.reload(cx);
@@ -70,6 +81,11 @@ impl SitemapPage {
         this.listen(cx);
         this.listen_scopes(cx);
         this
+    }
+
+    /// The tree's focus, so the arrow keys work as soon as the page is shown.
+    pub fn focus_handle(&self) -> FocusHandle {
+        self.focus.clone()
     }
 
     /// The filter box, for `/`.
@@ -104,12 +120,16 @@ impl SitemapPage {
         let mut rx = self.backend.service_events();
         cx.spawn(async move |this, cx| {
             while let Ok(ev) = recv(&mut rx).await {
-                if matches!(
-                    ev,
-                    corvid_service::ServiceEvent::ScopesChanged
-                        | corvid_service::ServiceEvent::ProjectChanged
-                ) && this.update(cx, |this, cx| this.reload_scopes(cx)).is_err()
-                {
+                use corvid_service::ServiceEvent as E;
+                let alive = match ev {
+                    E::ScopesChanged => this.update(cx, |this, cx| this.reload_scopes(cx)),
+                    E::ProjectChanged => this.update(cx, |this, cx| {
+                        this.reload_scopes(cx);
+                        this.project_changed(cx);
+                    }),
+                    _ => Ok(()),
+                };
+                if alive.is_err() {
                     break;
                 }
             }
@@ -165,19 +185,67 @@ impl SitemapPage {
         .detach();
     }
 
+    /// Another project was opened: forget the old tree and load the new one.
+    fn project_changed(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        self.roots.clear();
+        self.children.clear();
+        self.expanded.clear();
+        self.selected = None;
+        self.clear_detail(cx);
+        self.reload(cx);
+    }
+
+    fn clear_detail(&mut self, cx: &mut Context<Self>) {
+        self.shown_request = None;
+        self.req_detail.update(cx, |d, cx| d.clear(cx));
+        self.resp_detail.update(cx, |d, cx| d.clear(cx));
+        cx.notify();
+    }
+
+    /// Reload the roots and the children of every expanded node. Only one reload runs
+    /// at a time; calls meanwhile queue a single follow-up.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        if self.reloading {
+            self.reload_again = true;
+            return;
+        }
+        self.reloading = true;
+        let generation = self.generation;
+        let open: Vec<String> = self.expanded.iter().cloned().collect();
         let svc = self.backend.service();
-        let fut = self
-            .backend
-            .call(async move { svc.sitemap_roots(None).await.map_err(|e| e.to_string()) });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(roots)) = fut.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.roots = roots;
-                    this.children.clear();
-                    cx.notify();
-                });
+        let fut = self.backend.call(async move {
+            let roots = svc.sitemap_roots(None).await.map_err(|e| e.to_string())?;
+            let mut kids = HashMap::new();
+            for id in open {
+                if let Ok(list) = svc.sitemap_children(&id, false).await {
+                    kids.insert(id, list);
+                }
             }
+            Ok::<_, String>((roots, kids))
+        });
+        cx.spawn(async move |this, cx| {
+            let r = fut.await.and_then(|r| r);
+            let _ = this.update(cx, |this, cx| {
+                this.reloading = false;
+                if generation == this.generation {
+                    if let Ok((roots, kids)) = r {
+                        // Keep expanded only the nodes that still exist.
+                        let ids: HashSet<&str> = roots
+                            .iter()
+                            .chain(kids.values().flatten())
+                            .map(|e| e.id.as_str())
+                            .collect();
+                        this.expanded.retain(|id| ids.contains(id.as_str()));
+                        this.roots = roots;
+                        this.children = kids;
+                        cx.notify();
+                    }
+                }
+                if std::mem::take(&mut this.reload_again) || generation != this.generation {
+                    this.reload(cx);
+                }
+            });
         })
         .detach();
     }
@@ -187,12 +255,7 @@ impl SitemapPage {
         cx.spawn(async move |this, cx| {
             while let Ok(ev) = recv(&mut rx).await {
                 if matches!(ev, corvid_proxy::Event::ResponseCreated { .. }) {
-                    // Only refresh the collapsed root view; expanded nodes stay as cached.
-                    let alive = this.update(cx, |this, cx| {
-                        if this.expanded.is_empty() {
-                            this.reload(cx);
-                        }
-                    });
+                    let alive = this.update(cx, |this, cx| this.reload(cx));
                     if alive.is_err() {
                         break;
                     }
@@ -218,11 +281,14 @@ impl SitemapPage {
                     .await
                     .map_err(|e| e.to_string())
             });
+            let generation = self.generation;
             cx.spawn(async move |this, cx| {
                 if let Ok(Ok(kids)) = fut.await {
                     let _ = this.update(cx, |this, cx| {
-                        this.children.insert(id, kids);
-                        cx.notify();
+                        if generation == this.generation {
+                            this.children.insert(id, kids);
+                            cx.notify();
+                        }
                     });
                 }
             })
@@ -246,6 +312,10 @@ impl SitemapPage {
         cx.spawn(async move |this, cx| {
             let got = fut.await.ok().flatten();
             let _ = this.update(cx, |this, cx| {
+                // Ignore a late result for a node the user already left.
+                if this.shown_request != Some(request_id) {
+                    return;
+                }
                 if let Some((req, resp)) = got {
                     this.req_detail.update(cx, |d, cx| d.set_raw(req, cx));
                     this.resp_detail.update(cx, |d, cx| match resp {
@@ -290,11 +360,15 @@ impl SitemapPage {
         flat
     }
 
-    /// Select a row: show its request, if any.
+    /// Select a row: show its request, if any, or clear the detail panes.
     fn select_entry(&mut self, entry: &Entry, cx: &mut Context<Self>) {
         self.selected = Some(entry.id.clone());
-        if let Some(rid) = entry.request_id {
-            self.show_request(rid, cx);
+        match entry.request_id {
+            Some(rid) => {
+                self.shown_request = Some(rid);
+                self.show_request(rid, cx);
+            }
+            None => self.clear_detail(cx),
         }
         cx.notify();
     }

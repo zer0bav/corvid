@@ -9,10 +9,11 @@ use std::sync::Arc;
 
 use corvid_service::agent::{AgentItem, Catalogue, ToolCall};
 use corvid_service::ai::{AiConfig, AiMessage, AiUsageTotals};
-use corvid_service::ai_context::clip_http;
+use corvid_service::ai_context::{clip_http, redact_secrets};
+use corvid_service::ai_store::{agent_persist_in, agent_transcript_in};
 use corvid_service::ai_stream::AiStreamEvent;
 use corvid_service::Service;
-use corvid_store::AiConversationRow;
+use corvid_store::{AiConversationRow, Project};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
@@ -30,6 +31,9 @@ use crate::ui;
 /// Separates what the operator typed from the attached request context in a
 /// stored user message; the transcript shows only the part before it.
 const ATTACH_MARK: &str = "\n\n[Attached ";
+
+/// Longest attachment label put in front of the fenced context, in chars.
+const MAX_LABEL: usize = 120;
 
 /// Model turns per user message before the agent pauses.
 const MAX_STEPS: usize = 16;
@@ -109,8 +113,8 @@ pub struct Attachment {
 
 impl Attachment {
     pub fn request(id: i64, label: impl Into<String>) -> Self {
-        let label = label.into();
-        let label = if label.trim().is_empty() {
+        let label = clean_label(&label.into());
+        let label = if label.is_empty() {
             format!("#{id}")
         } else {
             label
@@ -124,8 +128,8 @@ impl Attachment {
     }
 
     pub fn raw(label: impl Into<String>, raw: String) -> Self {
-        let label = label.into();
-        let label = if label.trim().is_empty() {
+        let label = clean_label(&label.into());
+        let label = if label.is_empty() {
             "HTTP message".to_string()
         } else {
             label
@@ -158,6 +162,9 @@ pub struct AiChat {
     batch: usize,
     steps: usize,
     stopped: bool,
+    /// Bumped whenever the running turn is abandoned (stop, new message, other
+    /// conversation, clear, project change); late results of older runs are dropped.
+    run_gen: u64,
     /// Waiting on the model (or on preparing a message).
     busy: bool,
     /// The streaming reply; dropping it cancels the request.
@@ -169,6 +176,10 @@ pub struct AiChat {
     scroll: ScrollHandle,
     conversations: Vec<AiConversationRow>,
     conv_id: Option<i64>,
+    /// The project `conv_id` lives in; its items are saved there even after a switch.
+    conv_project: Option<Arc<Project>>,
+    /// Items of `conv_id` saved (or queued) by this chat, to notice writes by another one.
+    persisted: usize,
     show_convs: bool,
     renaming: Option<i64>,
     rename_input: Entity<InputState>,
@@ -183,7 +194,7 @@ pub struct AiChat {
     pending_input: Option<String>,
     usage: Option<AiUsageTotals>,
     /// Ordered persistence of transcript items: `(conversation, item)`.
-    persist_tx: UnboundedSender<(i64, AgentItem)>,
+    persist_tx: UnboundedSender<(Arc<Project>, i64, AgentItem)>,
     /// Dev aid (like CORVID_PAGE): a prompt sent once the endpoint is ready (`CORVID_ASSISTANT_PROMPT`).
     autoprompt: Option<String>,
     /// Dev aid: press "Approve all" once the first approval is pending (`CORVID_ASSISTANT_AUTOAPPROVE=1`).
@@ -221,12 +232,11 @@ impl AiChat {
         // Items are written one after the other on the backend runtime, so the
         // saved order is the transcript order.
         let (persist_tx, mut persist_rx) =
-            tokio::sync::mpsc::unbounded_channel::<(i64, AgentItem)>();
-        let svc = backend.service();
+            tokio::sync::mpsc::unbounded_channel::<(Arc<Project>, i64, AgentItem)>();
         // `call` spawns right away; the completion future is not needed.
         drop(backend.call(async move {
-            while let Some((conv, item)) = persist_rx.recv().await {
-                if let Err(e) = svc.agent_persist(conv, &item).await {
+            while let Some((project, conv, item)) = persist_rx.recv().await {
+                if let Err(e) = agent_persist_in(&project, conv, &item).await {
                     tracing::warn!("could not save AI message: {e}");
                 }
             }
@@ -246,6 +256,7 @@ impl AiChat {
             batch: 0,
             steps: 0,
             stopped: false,
+            run_gen: 0,
             busy: false,
             stream: None,
             stream_ix: None,
@@ -254,6 +265,8 @@ impl AiChat {
             scroll: ScrollHandle::new(),
             conversations: Vec::new(),
             conv_id: None,
+            conv_project: None,
+            persisted: 0,
             show_convs: false,
             renaming: None,
             rename_input,
@@ -424,12 +437,11 @@ impl AiChat {
         let fut = self.backend.call(async move {
             let p = svc.project().await.ok()?;
             let r = p.request(id).await.ok().flatten()?;
-            let mut path = r.path.clone();
-            if !r.query.is_empty() {
-                path.push('?');
-                path.push_str(&r.query);
-            }
-            Some(format!("#{id} {} {}{}", r.method, r.host, path))
+            // No query string: it can carry tokens, and the label is not fenced.
+            Some(clean_label(&format!(
+                "#{id} {} {}{}",
+                r.method, r.host, r.path
+            )))
         });
         cx.spawn(async move |this, cx| {
             let Ok(Some(label)) = fut.await else { return };
@@ -515,40 +527,71 @@ impl AiChat {
         self.error = None;
         self.busy = true;
         self.stopped = false;
+        self.run_gen += 1;
+        let run = self.run_gen;
         self.scroll.scroll_to_bottom();
         cx.notify();
 
         let svc = self.backend.service();
-        let need_conv = self.conv_id.is_none();
+        let existing = self.conv_id.zip(self.conv_project.clone());
         let kind = if self.agent_mode { "agent" } else { "chat" };
         let title = title_from(&text);
         let cfg = self.cfg.clone();
         let fut = self.backend.call(async move {
-            let conv = if need_conv {
-                Some(
-                    svc.create_ai_conversation(&title, kind)
+            let (project, conv, saved) = match existing {
+                Some((id, p)) => {
+                    // The other chat (drawer or Assistant page) may have continued it.
+                    let saved = agent_transcript_in(&p, id)
                         .await
-                        .map_err(|e| e.to_string())?,
-                )
-            } else {
-                None
+                        .map_err(|e| e.to_string())?;
+                    (p, None, Some(saved))
+                }
+                None => {
+                    let p = svc.project().await.map_err(|e| e.to_string())?;
+                    let row = p
+                        .create_ai_conversation(&title, kind)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    (p, Some(row), None)
+                }
             };
             let context = match attach {
                 Some(a) => Some(attachment_context(&svc, &cfg, &a).await?),
                 None => None,
             };
-            Ok::<_, String>((conv, context))
+            Ok::<_, String>((project, conv, saved, context))
         });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
+                if this.run_gen != run {
+                    // Stopped or switched away meanwhile: only keep a new conversation listed.
+                    if let Ok((_, Some(row), _, _)) = r {
+                        if !this.conversations.iter().any(|c| c.id == row.id) {
+                            this.conversations.insert(0, row);
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
                 this.busy = false;
                 match r {
-                    Ok((conv, context)) => {
+                    Ok((project, conv, saved, context)) => {
                         if let Some(row) = conv {
                             this.conv_id = Some(row.id);
+                            this.conv_project = Some(project);
+                            this.persisted = 0;
                             this.conversations.retain(|c| c.id != row.id);
                             this.conversations.insert(0, row);
+                        }
+                        if let (Some(saved), Some(id)) = (saved, this.conv_id) {
+                            if saved.len() > this.persisted {
+                                // Saved by the other chat since we loaded it: continue
+                                // from what is stored, keeping the message just added.
+                                let typed = this.transcript.pop();
+                                this.rebuild(id, saved);
+                                this.transcript.extend(typed);
+                            }
                         }
                         let full = match context {
                             Some(ctx) => format!("{text}{ATTACH_MARK}{ctx}"),
@@ -572,8 +615,9 @@ impl AiChat {
 
     /// Keep an item and save it to the current conversation.
     fn push_item(&mut self, item: AgentItem) {
-        if let Some(conv) = self.conv_id {
-            let _ = self.persist_tx.send((conv, item.clone()));
+        if let (Some(conv), Some(project)) = (self.conv_id, self.conv_project.clone()) {
+            let _ = self.persist_tx.send((project, conv, item.clone()));
+            self.persisted += 1;
         }
         self.items.push(item);
     }
@@ -585,6 +629,7 @@ impl AiChat {
             .push(Entry::Msg(ChatMsg::new("assistant", String::new(), None)));
         let ix = self.transcript.len() - 1;
         self.stream_ix = Some(ix);
+        let run = self.run_gen;
         self.scroll.scroll_to_bottom();
         cx.notify();
         let svc = self.backend.service();
@@ -595,12 +640,18 @@ impl AiChat {
             let mut rx = match fut.await.and_then(|r| r) {
                 Ok(rx) => rx,
                 Err(e) => {
-                    let _ = this.update(cx, |this, cx| this.end_stream(Some(e), None, cx));
+                    let _ = this.update(cx, |this, cx| {
+                        if this.run_gen == run {
+                            this.end_stream(Some(e), None, cx);
+                        }
+                    });
                     return;
                 }
             };
             while let Some(ev) = rx.recv().await {
                 let finished = this.update(cx, |this, cx| match ev {
+                    // Stopped or switched away: append nothing more.
+                    _ if this.run_gen != run => true,
                     AiStreamEvent::Delta(d) => {
                         if let Some(Entry::Msg(m)) = this.transcript.get_mut(ix) {
                             m.content.push_str(&d);
@@ -623,7 +674,11 @@ impl AiChat {
                 }
             }
             // The stream closed without a final event.
-            let _ = this.update(cx, |this, cx| this.end_stream(None, None, cx));
+            let _ = this.update(cx, |this, cx| {
+                if this.run_gen == run {
+                    this.end_stream(None, None, cx);
+                }
+            });
         });
         self.stream = Some(task);
     }
@@ -662,6 +717,8 @@ impl AiChat {
 
     /// Stop streaming or the agent.
     fn stop(&mut self, cx: &mut Context<Self>) {
+        // Late replies and tool results of this run are dropped from here on.
+        self.run_gen += 1;
         if self.stream_ix.is_some() {
             self.end_stream(None, None, cx);
             self.transcript
@@ -671,13 +728,17 @@ impl AiChat {
         }
         self.stopped = true;
         self.busy = false;
-        let pending: Vec<usize> = self
+        // Answer every open call (a running one's late result is dropped) so the
+        // saved transcript stays valid for the provider.
+        let open: Vec<usize> = self
             .cards()
-            .filter(|(_, t)| t.batch == self.batch && t.state == CardState::Pending)
+            .filter(|(_, t)| {
+                t.batch == self.batch && matches!(t.state, CardState::Pending | CardState::Running)
+            })
             .map(|(i, _)| i)
             .collect();
-        for ix in pending {
-            self.deny(ix, "Stopped by the operator.", cx);
+        for ix in open {
+            self.refuse_card(ix, "Stopped by the operator.");
         }
         self.transcript
             .push(Entry::Note("Stopped. Send a message to continue.".into()));
@@ -719,8 +780,10 @@ impl AiChat {
             .count()
     }
 
+    /// Only Corvid's own read-only tools run without asking; external MCP tools
+    /// always wait for approval, whatever their server claims.
     fn auto_ok(&self, t: &ToolCard) -> bool {
-        t.approved || (t.read_only && self.auto_read_only)
+        t.approved || (t.read_only && t.server == "corvid" && self.auto_read_only)
     }
 
     /// Ask the model for its next turn.
@@ -743,6 +806,7 @@ impl AiChat {
         self.busy = true;
         self.scroll.scroll_to_bottom();
         cx.notify();
+        let run = self.run_gen;
         let svc = self.backend.service();
         let items = self.items.clone();
         let cat = self.catalogue.clone();
@@ -760,6 +824,9 @@ impl AiChat {
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
+                if this.run_gen != run {
+                    return;
+                }
                 this.busy = false;
                 match r {
                     Ok((cat, reply)) => {
@@ -859,6 +926,7 @@ impl AiChat {
         };
         card.state = CardState::Running;
         let call = card.call.clone();
+        let run = self.run_gen;
         let svc = self.backend.service();
         let fut = self
             .backend
@@ -866,6 +934,9 @@ impl AiChat {
         cx.spawn(async move |this, cx| {
             let r = fut.await.unwrap_or_else(|e| (e, true));
             let _ = this.update(cx, |this, cx| {
+                if this.run_gen != run {
+                    return;
+                }
                 let Some(card) = this.card_mut(ix) else {
                     return;
                 };
@@ -906,10 +977,21 @@ impl AiChat {
     }
 
     fn deny(&mut self, ix: usize, reason: &str, cx: &mut Context<Self>) {
+        if self
+            .card_mut(ix)
+            .is_some_and(|c| c.state == CardState::Pending)
+        {
+            self.refuse_card(ix, reason);
+            self.advance(cx);
+        }
+    }
+
+    /// Mark a pending or running call as not run and answer it with `reason`.
+    fn refuse_card(&mut self, ix: usize, reason: &str) {
         let Some(card) = self.card_mut(ix) else {
             return;
         };
-        if card.state != CardState::Pending {
+        if !matches!(card.state, CardState::Pending | CardState::Running) {
             return;
         }
         card.state = CardState::Denied;
@@ -920,7 +1002,6 @@ impl AiChat {
             is_error: true,
         };
         self.push_item(item);
-        self.advance(cx);
     }
 
     // -----------------------------------------------------------------------
@@ -936,7 +1017,10 @@ impl AiChat {
 
     /// Empty the transcript (the saved conversation is kept).
     fn clear(&mut self, cx: &mut Context<Self>) {
+        self.run_gen += 1;
         self.conv_id = None;
+        self.conv_project = None;
+        self.persisted = 0;
         self.transcript.clear();
         self.items.clear();
         self.steps = 0;
@@ -964,15 +1048,19 @@ impl AiChat {
             return;
         }
         let svc = self.backend.service();
-        let fut = self
-            .backend
-            .call(async move { svc.agent_transcript(id).await.map_err(|e| e.to_string()) });
+        let fut = self.backend.call(async move {
+            let p = svc.project().await.map_err(|e| e.to_string())?;
+            let items = agent_transcript_in(&p, id)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok::<_, String>((p, items))
+        });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
                 match r {
-                    Ok(items) => {
-                        this.load_items(id, items);
+                    Ok((project, items)) => {
+                        this.load_items(id, project, items);
                         if this.compact {
                             this.show_convs = false;
                         }
@@ -986,9 +1074,17 @@ impl AiChat {
         .detach();
     }
 
+    /// Open saved conversation `id` of `project`.
+    fn load_items(&mut self, id: i64, project: Arc<Project>, items: Vec<AgentItem>) {
+        self.run_gen += 1;
+        self.conv_project = Some(project);
+        self.rebuild(id, items);
+    }
+
     /// Rebuild the transcript from saved items.
-    fn load_items(&mut self, id: i64, mut items: Vec<AgentItem>) {
+    fn rebuild(&mut self, id: i64, mut items: Vec<AgentItem>) {
         self.conv_id = Some(id);
+        self.persisted = items.len();
         self.transcript.clear();
         self.batch = 0;
         self.steps = 0;
@@ -1119,6 +1215,11 @@ impl AiChat {
     }
 
     fn delete_conversation(&mut self, id: i64, cx: &mut Context<Self>) {
+        if self.conv_id == Some(id) && self.active() {
+            self.error = Some("Stop the current reply before deleting this conversation".into());
+            cx.notify();
+            return;
+        }
         let svc = self.backend.service();
         let fut = self.backend.call(async move {
             svc.delete_ai_conversation(id)
@@ -1131,7 +1232,11 @@ impl AiChat {
                 match r {
                     Ok(_) => {
                         this.conversations.retain(|c| c.id != id);
-                        if this.conv_id == Some(id) && !this.active() {
+                        if this.conv_id == Some(id) {
+                            // Its items are gone: nothing more may be saved to it.
+                            this.stream = None;
+                            this.stream_ix = None;
+                            this.busy = false;
                             this.clear(cx);
                         }
                     }
@@ -1939,12 +2044,38 @@ fn title_from(text: &str) -> String {
     format!("{}…", cut.trim_end())
 }
 
+/// An attachment label safe to put before the fenced context: one line, no query
+/// strings (they can carry tokens) and at most [`MAX_LABEL`] chars.
+fn clean_label(label: &str) -> String {
+    let mut out = String::new();
+    let mut in_query = false;
+    for ch in label.chars() {
+        let ch = if ch.is_control() { ' ' } else { ch };
+        if ch.is_whitespace() {
+            in_query = false;
+        } else if ch == '?' {
+            in_query = true;
+        }
+        if !in_query {
+            out.push(ch);
+        }
+    }
+    let out = out.trim();
+    if out.chars().count() <= MAX_LABEL {
+        return out.to_string();
+    }
+    let cut: String = out.chars().take(MAX_LABEL - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
 /// Split a stored user message into what was typed and the attachment label.
 fn split_attachment(stored: &str) -> (String, Option<String>) {
     match stored.split_once(ATTACH_MARK) {
         Some((shown, rest)) => {
+            // The label never holds a line break (see `clean_label`), so `]\n`
+            // ends it even when it contains `]`.
             let label = rest
-                .split_once("]")
+                .split_once("]\n")
                 .map(|(l, _)| l.trim().to_string())
                 .filter(|l| !l.is_empty());
             (shown.to_string(), label)
@@ -1961,7 +2092,13 @@ async fn attachment_context(
     cfg: &AiConfig,
     a: &Attachment,
 ) -> Result<String, String> {
-    let mut out = format!("{}]\n", a.label);
+    let label = clean_label(&a.label);
+    let label = if cfg.redacts() {
+        redact_secrets(&label)
+    } else {
+        label
+    };
+    let mut out = format!("{label}]\n");
     match a.request_id {
         Some(id) => {
             let p = svc.project().await.map_err(|e| e.to_string())?;
@@ -1999,7 +2136,7 @@ async fn attachment_context(
 
 #[cfg(test)]
 mod tests {
-    use super::{split_attachment, title_from, ATTACH_MARK};
+    use super::{clean_label, split_attachment, title_from, ATTACH_MARK, MAX_LABEL};
 
     #[test]
     fn attachment_round_trip() {
@@ -2008,6 +2145,24 @@ mod tests {
         assert_eq!(shown, "What is this?");
         assert_eq!(label.as_deref(), Some("#12 GET /x"));
         assert_eq!(split_attachment("plain"), ("plain".to_string(), None));
+        // A `]` inside the label does not cut it short.
+        let stored = format!("hi{ATTACH_MARK}#3 GET /a[0]/b]\nTarget: http://a:80");
+        assert_eq!(
+            split_attachment(&stored).1.as_deref(),
+            Some("#3 GET /a[0]/b")
+        );
+    }
+
+    #[test]
+    fn labels_are_cleaned() {
+        assert_eq!(
+            clean_label("#1 GET a.test/x?token=s3cret&b=1 extra"),
+            "#1 GET a.test/x extra"
+        );
+        assert_eq!(clean_label("a\nb]\nc"), "a b] c");
+        let long = clean_label(&"é".repeat(500));
+        assert_eq!(long.chars().count(), MAX_LABEL);
+        assert!(long.ends_with('…'));
     }
 
     #[test]
