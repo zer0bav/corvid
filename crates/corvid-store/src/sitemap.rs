@@ -43,9 +43,13 @@ impl Project {
         is_tls: bool,
     ) -> Result<Vec<SitemapPath>> {
         let rows: Vec<(String, String, i64, i64, Option<i64>)> = sqlx::query_as(
-            "SELECT r.path, r.method, MAX(r.id), COUNT(*), \
-             (SELECT s.status_code FROM requests r2 JOIN responses s ON s.id = r2.response_id WHERE r2.id = MAX(r.id)) \
-             FROM requests r WHERE r.host = ? AND r.port = ? AND r.is_tls = ? GROUP BY r.path, r.method ORDER BY r.path, r.method",
+            // Group first, then look up the latest response: an aggregate inside the
+            // correlated subquery is rejected by SQLite ("misuse of aggregate").
+            "SELECT g.path, g.method, g.latest, g.cnt, \
+             (SELECT s.status_code FROM requests r2 JOIN responses s ON s.id = r2.response_id WHERE r2.id = g.latest) \
+             FROM (SELECT path, method, MAX(id) AS latest, COUNT(*) AS cnt FROM requests \
+                   WHERE host = ? AND port = ? AND is_tls = ? GROUP BY path, method) g \
+             ORDER BY g.path, g.method",
         )
         .bind(host)
         .bind(port)

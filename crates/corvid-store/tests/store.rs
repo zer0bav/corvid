@@ -507,3 +507,33 @@ async fn findings_list_with_and_without_reporter() {
     assert_eq!((wf.count, wf.items.len()), (2, 2));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn sitemap_paths_groups_and_takes_latest_status() {
+    let dir = std::env::temp_dir().join(format!("corvid-store-test-{}", uuid::Uuid::new_v4()));
+    let ws = Workspace::open(&dir).await.unwrap();
+    let p = ws.restore_or_default().await.unwrap();
+
+    let a = p.insert_request(&req("GET", "h.test", "/a")).await.unwrap();
+    p.insert_response(a, &resp(500, "")).await.unwrap();
+    let b = p.insert_request(&req("GET", "h.test", "/a")).await.unwrap();
+    p.insert_response(b, &resp(200, "")).await.unwrap();
+    p.insert_request(&req("POST", "h.test", "/b"))
+        .await
+        .unwrap(); // no response
+    p.insert_request(&req("GET", "other.test", "/c"))
+        .await
+        .unwrap();
+
+    let paths = p.sitemap_paths("h.test", 443, true).await.unwrap();
+    let got: Vec<_> = paths
+        .iter()
+        .map(|s| (s.path.as_str(), s.method.as_str(), s.count, s.status))
+        .collect();
+    assert_eq!(
+        got,
+        vec![("/a", "GET", 2, Some(200)), ("/b", "POST", 1, None)]
+    );
+    assert_eq!(paths[0].latest_id, b);
+    let _ = std::fs::remove_dir_all(&dir);
+}
