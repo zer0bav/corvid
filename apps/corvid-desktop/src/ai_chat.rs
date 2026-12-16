@@ -143,6 +143,13 @@ impl Attachment {
     }
 }
 
+/// Work for the save queue: messages are written in order, and `Flushed` answers
+/// once everything queued before it is written.
+enum Persist {
+    Item(Arc<Project>, i64, AgentItem),
+    Flushed(tokio::sync::oneshot::Sender<()>),
+}
+
 pub struct AiChat {
     backend: BackendHandle,
     /// Drawer layout: narrow, conversation list behind a toggle.
@@ -194,7 +201,7 @@ pub struct AiChat {
     pending_input: Option<String>,
     usage: Option<AiUsageTotals>,
     /// Ordered persistence of transcript items: `(conversation, item)`.
-    persist_tx: UnboundedSender<(Arc<Project>, i64, AgentItem)>,
+    persist_tx: UnboundedSender<Persist>,
     /// Dev aid (like CORVID_PAGE): a prompt sent once the endpoint is ready (`CORVID_ASSISTANT_PROMPT`).
     autoprompt: Option<String>,
     /// Dev aid: press "Approve all" once the first approval is pending (`CORVID_ASSISTANT_AUTOAPPROVE=1`).
@@ -231,13 +238,19 @@ impl AiChat {
 
         // Items are written one after the other on the backend runtime, so the
         // saved order is the transcript order.
-        let (persist_tx, mut persist_rx) =
-            tokio::sync::mpsc::unbounded_channel::<(Arc<Project>, i64, AgentItem)>();
+        let (persist_tx, mut persist_rx) = tokio::sync::mpsc::unbounded_channel::<Persist>();
         // `call` spawns right away; the completion future is not needed.
         drop(backend.call(async move {
-            while let Some((project, conv, item)) = persist_rx.recv().await {
-                if let Err(e) = agent_persist_in(&project, conv, &item).await {
-                    tracing::warn!("could not save AI message: {e}");
+            while let Some(job) = persist_rx.recv().await {
+                match job {
+                    Persist::Item(project, conv, item) => {
+                        if let Err(e) = agent_persist_in(&project, conv, &item).await {
+                            tracing::warn!("could not save AI message: {e}");
+                        }
+                    }
+                    Persist::Flushed(done) => {
+                        let _ = done.send(());
+                    }
                 }
             }
         }));
@@ -334,9 +347,13 @@ impl AiChat {
 
     pub fn reload_conversations(&mut self, cx: &mut Context<Self>) {
         let svc = self.backend.service();
-        let fut = self
-            .backend
-            .call(async move { svc.ai_conversations().await.map_err(|e| e.to_string()) });
+        // Read after the messages queued so far are saved, so the counts are current.
+        let (done, flushed) = tokio::sync::oneshot::channel();
+        let _ = self.persist_tx.send(Persist::Flushed(done));
+        let fut = self.backend.call(async move {
+            let _ = flushed.await;
+            svc.ai_conversations().await.map_err(|e| e.to_string())
+        });
         cx.spawn(async move |this, cx| {
             let r = fut.await.and_then(|r| r);
             let _ = this.update(cx, |this, cx| {
@@ -616,7 +633,9 @@ impl AiChat {
     /// Keep an item and save it to the current conversation.
     fn push_item(&mut self, item: AgentItem) {
         if let (Some(conv), Some(project)) = (self.conv_id, self.conv_project.clone()) {
-            let _ = self.persist_tx.send((project, conv, item.clone()));
+            let _ = self
+                .persist_tx
+                .send(Persist::Item(project, conv, item.clone()));
             self.persisted += 1;
         }
         self.items.push(item);
@@ -1449,7 +1468,9 @@ impl AiChat {
                 }
                 let active = self.conv_id == Some(id);
                 let ago = ui::time_ago(&conv.updated_at);
-                let sub = if ago.is_empty() { format!("{} messages", conv.message_count) } else { format!("{} messages · {ago}", conv.message_count) };
+                let n = conv.message_count;
+                let count = if n == 1 { "1 message".to_string() } else { format!("{n} messages") };
+                let sub = if ago.is_empty() { count } else { format!("{count} · {ago}") };
                 let title = conv.title.clone();
                 let icon = if conv.kind == "agent" { IconName::Bot } else { IconName::MessageSquare };
                 ui::list_row(("conv", id as usize), icon, conv.title.clone(), Some(sub.into()), active)
